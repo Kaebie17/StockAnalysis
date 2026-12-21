@@ -11,6 +11,14 @@
 import { supabase, syncEnabled } from './supabaseClient.js'
 import { exportSyncableRecords, putSyncableRecord, deleteSyncableRecord, getCached } from '../utils/db.js'
 
+// Resolves once this load's first pull has finished (or there's nothing to pull:
+// sync off / signed out). riskFreeClient/erpClient wait on it before spending
+// their one automatic AI try, in case another device already fetched the value.
+let settleInitialPull
+const initialPull = new Promise(r => { settleInitialPull = r })
+export function markInitialPullSettled() { settleInitialPull() }
+export function initialPullSettled() { return syncEnabled() ? initialPull : Promise.resolve() }
+
 export async function currentUser() {
   if (!syncEnabled()) return null
   const { data } = await supabase.auth.getUser()

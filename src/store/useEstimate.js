@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { useApp } from './AppContext.jsx'
-import { listRevisions, appendRevision, saveEstimate, currentEstimate } from '../utils/db.js'
+import { listRevisions, appendRevision, saveEstimate, currentEstimate, onLiveInputChange } from '../utils/db.js'
 import { queuePush } from '../sync/sync.js'
 import { buildEstimate, buildJustifiedEstimate, scoreEstimate, sanityCheck } from '../engine/estimate.js'
 import { assessFromQuarterly, growthDriftSuggestion, quarterlyRowsFor } from '../engine/quarterlyBridge.js'
 import { fetchPeerCandidates } from '../api/peersClient.js'
 import { relativePerformance } from '../api/marketRegime.js'
 import { getRiskFreeRate, refreshRiskFreeRate } from '../api/riskFreeClient.js'
-import { getEquityRiskPremium } from '../api/erpClient.js'
+import { getEquityRiskPremium, refreshEquityRiskPremium } from '../api/erpClient.js'
 import { getAiKey } from '../utils/aiKey.js'
 import { peerBandFrom, detectRerating } from '../engine/rerating.js'
 import { forwardPeBand, pbBand, evMultipleBand } from '../engine/estimate.js'
@@ -71,60 +71,31 @@ function subscribeVersion(fn) {
 const getVersion = () => revisionVersion
 
 /**
- * Module-level risk-free state, shared by every useEstimate instance.
- *
- * The rate is a property of the market, not of a ticker, and it changes monthly.
- * Holding it per-hook meant five components each fetching it — which is what
- * produced repeated API calls on a single page view.
+ * Module-level risk-free / ERP state, shared by every useEstimate instance —
+ * both are properties of the market, not of a ticker. Stored values only: the
+ * single automatic AI try lives in AppContext's ticker-load effect, and this
+ * re-reads whenever a value is saved (that try, a manual refresh, a sync pull)
+ * or a fetch fails (so its error note shows).
  */
 let rfState = null
-let rfMarket = null
-let rfPending = false
+let erpState = null
+let liveMarket = null
 const rfListeners = new Set()
+const erpListeners = new Set()
 
 function subscribeRiskFree(fn) { rfListeners.add(fn); return () => rfListeners.delete(fn) }
 function getRiskFreeSnapshot() { return rfState }
-function emitRiskFree(v) { rfState = v; for (const fn of rfListeners) fn() }
-
-async function ensureRiskFree(market, userKey, { force = false } = {}) {
-  // Already have it for this market, and not an explicit refresh.
-  if (!force && rfState?.rate > 0 && rfMarket === market) return
-  if (rfPending) return
-  rfPending = true
-  try {
-    const r = force
-      ? await refreshRiskFreeRate({ market, userKey })
-      : await getRiskFreeRate({ market, userKey })
-    rfMarket = market
-    emitRiskFree(r)
-  } finally { rfPending = false }
-}
-
-/**
- * Module-level equity risk premium state, shared by every useEstimate
- * instance — same reasoning and same shape as the risk-free state above:
- * ERP is a property of the market, not of a ticker, so five independently-
- * fetching hook instances would be five requests for the same number.
- */
-let erpState = null
-let erpMarket = null
-let erpPending = false
-const erpListeners = new Set()
-
 function subscribeErp(fn) { erpListeners.add(fn); return () => erpListeners.delete(fn) }
 function getErpSnapshot() { return erpState }
-function emitErp(v) { erpState = v; for (const fn of erpListeners) fn() }
 
-async function ensureErp(market, userKey) {
-  if (erpState?.erp > 0 && erpMarket === market) return
-  if (erpPending) return
-  erpPending = true
-  try {
-    const r = await getEquityRiskPremium({ market, userKey })
-    erpMarket = market
-    emitErp(r)
-  } finally { erpPending = false }
+function readLiveInputs(market) {
+  liveMarket = market
+  rfState = getRiskFreeRate({ market })
+  erpState = getEquityRiskPremium({ market })
+  for (const fn of rfListeners) fn()
+  for (const fn of erpListeners) fn()
 }
+onLiveInputChange(() => { if (liveMarket) readLiveInputs(liveMarket) })
 
 export function useEstimate(state, opts = {}) {
   const { recalc } = useApp()
@@ -210,13 +181,19 @@ export function useEstimate(state, opts = {}) {
   const riskFreeShared = useSyncExternalStore(subscribeRiskFree, getRiskFreeSnapshot, getRiskFreeSnapshot)
   const erpShared = useSyncExternalStore(subscribeErp, getErpSnapshot, getErpSnapshot)
 
-  useEffect(() => {
-    ensureRiskFree(market, opts?.userKey || getAiKey())
-    ensureErp(market, opts?.userKey || getAiKey())
-  }, [market, opts?.userKey])
+  useEffect(() => { readLiveInputs(market) }, [market])
 
+  // Click-only. Refetches whichever of rate / ERP is missing or stale (the rate
+  // alone if neither is), so one button covers both without spending a call on
+  // a value that's fine.
   const refreshRate = useCallback(async () => {
-    await ensureRiskFree(market, opts?.userKey || getAiKey(), { force: true })
+    const userKey = opts?.userKey || getAiKey()
+    const rf = getRiskFreeRate({ market }), erp = getEquityRiskPremium({ market })
+    const needRf = rf.rate == null || rf.stale, needErp = erp.erp == null || erp.stale
+    await Promise.all([
+      (needRf || !needErp) && refreshRiskFreeRate({ market, userKey }),
+      needErp && refreshEquityRiskPremium({ market, userKey }),
+    ])
   }, [market, opts?.userKey])
 
   const peerBand = peerBandFrom(peers, financialsFromRatioResult(state?.ratioResult))

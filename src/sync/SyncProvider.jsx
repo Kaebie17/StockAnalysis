@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react'
 import { supabase, syncEnabled } from './supabaseClient.js'
-import { pullAll, pushAllLocal, clearPushFingerprints } from './sync.js'
+import { pullAll, pushAllLocal, clearPushFingerprints, markInitialPullSettled } from './sync.js'
 
 /**
  * SyncProvider — magic-link auth + local-first sync orchestration.
@@ -55,7 +55,7 @@ export function SyncProvider({ children }) {
     const timeout = (label) => new Promise((_, reject) =>
       setTimeout(() => reject(new Error(`Sync timed out (${label})`)), SYNC_TIMEOUT_MS))
     try {
-      const pullResult = await Promise.race([pullAll(), timeout('pull')])
+      const pullResult = await Promise.race([pullAll(), timeout('pull')]).finally(markInitialPullSettled)
       if (pullResult?.ok && pullResult.pulled > 0) setLastPulledAt(Date.now())
       const pushResult = await Promise.race([pushAllLocal(), timeout('push')])
       // Both halves have to actually succeed for this to mean "synced" — a pull
@@ -108,6 +108,7 @@ export function SyncProvider({ children }) {
       const u = session?.user || null
       setUser(u)
       if (u) runInitialSync()
+      else markInitialPullSettled()   // signed out — nothing will be pulled
     })
     return () => sub?.subscription?.unsubscribe()
   }, [runInitialSync])

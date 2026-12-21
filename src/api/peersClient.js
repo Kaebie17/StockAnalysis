@@ -21,6 +21,7 @@ import { getCached, listCachedTickers, listClassifications, listPeerRelationship
 import { sectorIndexFor, NSE_SECTORAL_INDEX_KEYS } from './marketRegime.js'
 import { scoreBusinessModelMatch, financialsFromRatioResult } from '../engine/peerCompatibility.js'
 import { buildWaterfallForecast } from '../engine/estimate.js'
+import { getAiModel } from '../utils/aiKey.js'
 
 // EV/Revenue, EV/FCFF, EV/EBITDA, P/E and P/B all need each peer's own
 // financials, not just a live quote — and every one of them is read off
@@ -399,7 +400,7 @@ export async function getCachedSuggestions(ticker) {
   return [...withCache, ...unresolved]
 }
 
-export async function suggestPeers({ ticker, name, meta, userKey, model, force = false }) {
+export async function suggestPeers({ ticker, name, meta, userKey, model = getAiModel(), force = false }) {
   const nseIndustry = await ownNseIndustry(ticker)   // display-only, not sent to the AI
   const t = String(ticker || '').trim().toUpperCase()
   const targetName = String(name || '').trim().toLowerCase()
@@ -429,7 +430,7 @@ export async function suggestPeers({ ticker, name, meta, userKey, model, force =
       filtered = data.peers.filter(p =>
         String(p.symbol || '').trim().toUpperCase() !== t &&
         String(p.name || '').trim().toLowerCase() !== targetName)
-      savePeerSuggestions({ symbol: t, name, peers: filtered, fingerprint: fp, model: model || 'gemini-2.5-flash', generatedAt: Date.now() }).catch(() => {})
+      savePeerSuggestions({ symbol: t, name, peers: filtered, fingerprint: fp, model, generatedAt: Date.now() }).catch(() => {})
     } catch (e) {
       return { peers: null, error: 'fetch_failed', detail: e?.message, nseIndustry }
     }

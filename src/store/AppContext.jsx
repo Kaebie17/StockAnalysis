@@ -1,6 +1,6 @@
 
 
-import React, { createContext, useContext, useReducer, useCallback, useEffect } from 'react'
+import React, { createContext, useContext, useReducer, useCallback, useEffect, useRef } from 'react'
 import { fetchTicker } from '../api/orchestrator.js'
 import { normalize, applyDocFacts, migrateStoredData, migrateNormalizedTable } from '../engine/normalize.js'
 import { computeCurrentSnapshot } from '../engine/currentSnapshot.js'
@@ -12,13 +12,13 @@ import { materializeFormulas, materializeCustomRows, recomputeNormalizedTargets,
 import { scoreQuality } from '../engine/quality.js'
 import { detectStage, detectSectorType } from '../engine/stage.js'
 import { runMarketExpectation } from '../engine/marketExpectation.js'
-import { getCached, setCached, deleteCached, clearAllCached, saveGuidance, loadGuidance, getClassification } from '../utils/db.js'
+import { getCached, setCached, deleteCached, clearAllCached, saveGuidance, loadGuidance, getClassification, onLiveInputChange } from '../utils/db.js'
 import { queuePush } from '../sync/sync.js'
 import { useSync } from '../sync/SyncProvider.jsx'
 import { listRevisions } from '../utils/db.js'
 import { fetchPeerCandidates, clearPeersCache } from '../api/peersClient.js'
-import { getRiskFreeRate } from '../api/riskFreeClient.js'
-import { getEquityRiskPremium } from '../api/erpClient.js'
+import { getRiskFreeRate, autoFetchRiskFreeOnce } from '../api/riskFreeClient.js'
+import { getEquityRiskPremium, autoFetchErpOnce } from '../api/erpClient.js'
 import { getAiKey } from '../utils/aiKey.js'
 import { computeBeta } from '../engine/beta.js'
 import { fetchIndexHistory } from '../api/marketRegime.js'
@@ -97,7 +97,8 @@ function reducer(s, a) {
       if (!s.data) return s
       // assumptions.peers stays the FULL raw list — exclusions are applied
       // fresh, below, at the point of use, not baked in here.
-      const assumptions = { ...s.assumptions, peers: a.peers, liveRiskFree: a.liveRiskFree, liveErp: a.liveErp, market: a.market }
+      // peers omitted = keep the current list (a rate/ERP-only update).
+      const assumptions = { ...s.assumptions, peers: a.peers ?? s.assumptions.peers, liveRiskFree: a.liveRiskFree, liveErp: a.liveErp, market: a.market }
       const peers = activePeers(assumptions.peers, s.data.confirmedPeers)
       const valuation = runValuation(s.data, s.ratioResult, s.stage, s.sectorType, { ...assumptions, peers })
       const meOpts = {
@@ -725,6 +726,7 @@ function trimPriceHistoryForStorage(payload) {
 export function AppProvider({ children }) {
   const [state, dispatch] = useReducer(reducer, initial)
   const { lastPulledAt } = useSync()
+  const liveMarketRef = useRef(null)   // market of the open ticker, for rate/ERP updates
 
   // Persist the current (possibly Screener-merged) data whenever it changes, so a
   // pasted-history merge — not just the initial fetch — survives a reload.
@@ -910,16 +912,25 @@ export function AppProvider({ children }) {
     // ever calling /api/nseIndices, and the peer pipeline silently ran on
     // zero NSE candidates for anyone who hadn't typed the suffix by hand.
     const peerTicker = state.data?.ticker || state.ticker
-    Promise.all([
-      fetchPeerCandidates({ ticker: peerTicker, meta: state.data?.meta, sectorType: state.sectorType }),
-      getRiskFreeRate({ market, userKey: getAiKey() }),
-      getEquityRiskPremium({ market, userKey: getAiKey() }),
-    ]).then(([peers, rf, erp]) => {
+    liveMarketRef.current = market
+    fetchPeerCandidates({ ticker: peerTicker, meta: state.data?.meta, sectorType: state.sectorType }).then(peers => {
       if (cancelled) return
-      dispatch({ type: 'SET_LIVE_INPUTS', peers, liveRiskFree: rf?.rate ?? null, liveErp: erp?.erp ?? null, market })
+      dispatch({ type: 'SET_LIVE_INPUTS', peers, liveRiskFree: getRiskFreeRate({ market }).rate, liveErp: getEquityRiskPremium({ market }).erp, market })
     })
+    // Stored rate/ERP are used as-is. These spend an AI call only once per
+    // device per market, when nothing is stored or synced; a value they land
+    // arrives through the onLiveInputChange subscription below.
+    autoFetchRiskFreeOnce({ market, userKey: getAiKey() })
+    autoFetchErpOnce({ market, userKey: getAiKey() })
     return () => { cancelled = true }
   }, [state.ticker, state.status])
+
+  // A rate/ERP saved by the auto try, a manual refresh or a sync pull.
+  useEffect(() => onLiveInputChange(() => {
+    const market = liveMarketRef.current
+    if (!market) return
+    dispatch({ type: 'SET_LIVE_INPUTS', liveRiskFree: getRiskFreeRate({ market }).rate, liveErp: getEquityRiskPremium({ market }).erp, market })
+  }), [])
 
   // This app's own regression beta (src/engine/beta.js) — stock monthly
   // returns against the index's, over `state.betaWindowYears`. Separate

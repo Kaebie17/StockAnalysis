@@ -10,6 +10,7 @@
  */
 
 import { getClassification } from '../utils/db.js'
+import { getAiModel } from '../utils/aiKey.js'
 
 // Same djb2-style hash AIVerdict.jsx already uses inline for its own
 // fingerprint — duplicated rather than shared, matching this codebase's
@@ -43,7 +44,7 @@ const inflight = new Map()
  *   { result: {...classification fields...} }  — a fresh AI result, NOT yet saved
  *   { error: 'no_key' | 'fetch_failed' | 'unparseable' | 'unclassifiable' | 'missing_input', detail }
  */
-export async function classifyCompany({ symbol, name, nseIndustry, businessSummary, userKey, model, force = false }) {
+export async function classifyCompany({ symbol, name, nseIndustry, businessSummary, userKey, model = getAiModel(), force = false }) {
   const sym = String(symbol || '').trim().toUpperCase()
   if (!sym || !name) return { error: 'missing_input', detail: 'symbol and name are required' }
 
@@ -73,7 +74,7 @@ export async function classifyCompany({ symbol, name, nseIndustry, businessSumma
       if (!data || data.businessModel == null) {
         return { error: data?.error || 'fetch_failed', detail: data?.detail }
       }
-      return { result: { ...data, fingerprint: fp, classifiedAt: Date.now(), model: model || 'gemini-2.5-flash' } }
+      return { result: { ...data, fingerprint: fp, classifiedAt: Date.now(), model } }
     } catch (e) {
       return { error: 'fetch_failed', detail: e?.message }
     } finally {

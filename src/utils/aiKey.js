@@ -25,3 +25,14 @@ export function clearAiKey() {
 export function isKeyRemembered() {
   try { return !!localStorage.getItem(K) } catch { return false }
 }
+
+// Gemini model used by every AI call (verdict, rate, ERP, peers, classification).
+const M = 'sa_gemini_model'
+export const DEFAULT_AI_MODEL = 'gemini-2.5-flash'
+
+export function getAiModel() {
+  try { return localStorage.getItem(M) || DEFAULT_AI_MODEL } catch { return DEFAULT_AI_MODEL }
+}
+export function setAiModel(v) {
+  try { v && v.trim() ? localStorage.setItem(M, v.trim()) : localStorage.removeItem(M) } catch {}
+}

@@ -372,13 +372,12 @@ export async function deleteAliasOverride({ tableType, normalizedLabel }) {
 }
 
 // ── AI verdict cache ─────────────────────────────────────────────────────────
-// Keyed by ticker (latest only). `fp` is a fingerprint of the data/summary — a
-// cache hit requires the SAME fp, so changed data misses and regenerates.
-export async function getAiVerdict(ticker, fp) {
-  try {
-    const rec = await txGet('aiVerdicts', ticker.toUpperCase())
-    return (rec && rec.fp === fp) ? rec.text : null
-  } catch { return null }
+// Keyed by ticker (latest only). Returns the whole record { ticker, fp, text,
+// savedAt } whatever its fp — the caller compares fp itself and shows an older
+// verdict as outdated rather than hiding it (the summary includes the live
+// price, so an exact-fp match rarely survives a reload).
+export async function getAiVerdict(ticker) {
+  try { return (await txGet('aiVerdicts', ticker.toUpperCase())) || null } catch { return null }
 }
 export async function setAiVerdict(ticker, fp, text) {
   const rec = { ticker: ticker.toUpperCase(), fp, text, savedAt: Date.now() }
@@ -805,7 +804,37 @@ export async function exportSyncableRecords() {
       out.push({ key: `${store}:${nk}`, value: rec })
     }
   }
+  for (const lsKey of LIVE_INPUT_KEYS) {
+    const rec = loadLiveInput(lsKey)
+    if (rec?.fetchedAt) out.push({ key: `liveInputs:${lsKey}`, value: { ...rec, lsKey } })
+  }
   return out
+}
+
+// ─── Live market inputs (risk-free rate, ERP) ─────────────────────────────────
+// Kept in localStorage by riskFreeClient/erpClient, synced as pseudo-store
+// "liveInputs" so a value fetched on one device saves the others an AI call.
+const LIVE_INPUT_KEYS = ['sa_riskfree_IN', 'sa_riskfree_US', 'sa_erp_IN', 'sa_erp_US']
+const liveInputListeners = new Set()
+
+export function onLiveInputChange(fn) { liveInputListeners.add(fn); return () => liveInputListeners.delete(fn) }
+export function emitLiveInputChange() { for (const fn of liveInputListeners) fn() }
+
+export function loadLiveInput(lsKey) {
+  try { return JSON.parse(localStorage.getItem(lsKey) || 'null') } catch { return null }
+}
+export function saveLiveInput(lsKey, rec, { push = true } = {}) {
+  try { localStorage.setItem(lsKey, JSON.stringify(rec)) } catch {}
+  emitLiveInputChange()
+  if (push) import('../sync/sync.js').then(m => m.queuePush(`liveInputs:${lsKey}`, { ...rec, lsKey })).catch(() => {})
+}
+
+// Pulled value wins only if it was fetched more recently than the local one.
+function putLiveInputRecord(record) {
+  const { lsKey, ...rec } = record
+  if (!LIVE_INPUT_KEYS.includes(lsKey) || !rec.fetchedAt) return
+  if ((loadLiveInput(lsKey)?.fetchedAt ?? 0) >= rec.fetchedAt) return
+  saveLiveInput(lsKey, rec, { push: false })
 }
 
 // Which field on each store's own records carries its local last-modified
@@ -829,6 +858,7 @@ const LOCAL_TS_FIELD = {
 }
 
 export async function putSyncableRecord(store, record, remoteUpdatedAt) {
+  if (store === 'liveInputs' && record) return putLiveInputRecord(record)
   if (!SYNC_STORES[store] || !record) return
   const tsField = LOCAL_TS_FIELD[store]
   if (tsField && remoteUpdatedAt != null) {

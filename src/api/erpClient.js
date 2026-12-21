@@ -1,90 +1,79 @@
 /**
- * src/api/erpClient.js — the equity risk premium, cached across sessions.
+ * src/api/erpClient.js — the equity risk premium, cached across sessions and
+ * synced across devices.
  *
- * Mirrors src/api/riskFreeClient.js exactly, for the same reasons: ERP moves
- * slowly enough that every fetch costs an API call worth caching hard
- * against, and a made-up ERP would silently move every CAPM-derived required
- * return in the app.
+ * Mirrors src/api/riskFreeClient.js exactly: one automatic try per device per
+ * market (only when nothing is stored or synced, never retried on its own),
+ * otherwise only an explicit refresh calls the API.
  *
  * Never substitutes a default. Where no live ERP is available, callers fall
  * back to the static ERP_BY_MARKET constant (requiredReturn.js) — that
  * remains a legitimate, disclosed fallback, this is just the live path
  * layered on top of it.
  */
+import { loadLiveInput, saveLiveInput, emitLiveInputChange } from '../utils/db.js'
+import { initialPullSettled } from '../sync/sync.js'
+import { getAiModel } from '../utils/aiKey.js'
 
 const keyFor = (market) => `sa_erp_${market}`
-const REFRESH_AFTER_MS = 30 * 24 * 60 * 60 * 1000     // a month — ERP moves even slower than the risk-free rate
+const triedKeyFor = (market) => `sa_erp_tried_${market}`
 const STALE_AFTER_MS = 180 * 24 * 60 * 60 * 1000      // six months — say so loudly
 
 let inflight = null
 let lastError = null
 
-let failedAt = 0
-const RETRY_LOCKOUT_MS = 60 * 60 * 1000
-
-function load(market) {
-  try {
-    const raw = localStorage.getItem(keyFor(market))
-    return raw ? JSON.parse(raw) : null
-  } catch { return null }
-}
-function save(market, v) {
-  try { localStorage.setItem(keyFor(market), JSON.stringify(v)) } catch {}
-}
-
-function shouldRefetch(stored, userKey) {
-  if (!stored) return true
-  if (userKey && !stored.hadKey) return true
-  return false
-}
+const hasErp = (market) => loadLiveInput(keyFor(market))?.erp > 0
+function wasTried(market) { try { return !!localStorage.getItem(triedKeyFor(market)) } catch { return false } }
+function markTried(market) { try { localStorage.setItem(triedKeyFor(market), String(Date.now())) } catch {} }
 
 /**
+ * The stored ERP — never calls the API.
  * @returns { erp, erpPct, asOf, ageDays, stale, note } — `erp` as a decimal
  * for the engines, `erpPct` for display. `erp` is null when nothing usable
  * exists, which is a valid state the caller must handle (falling back to
  * ERP_BY_MARKET).
  */
-export async function getEquityRiskPremium({ market = 'IN', userKey = null, force = false } = {}) {
-  const stored = load(market)
-  const age = stored?.fetchedAt ? Date.now() - stored.fetchedAt : Infinity
+export function getEquityRiskPremium({ market = 'IN' } = {}) {
+  return shape(loadLiveInput(keyFor(market)))
+}
 
-  if (!force && stored?.erp > 0 && age < REFRESH_AFTER_MS && !shouldRefetch(stored, userKey)) {
-    return shape(stored)
-  }
+/** The single automatic try — waits for the first sync pull before deciding. */
+export async function autoFetchErpOnce({ market = 'IN', userKey = null } = {}) {
+  if (hasErp(market) || !userKey || wasTried(market)) return getEquityRiskPremium({ market })
+  await initialPullSettled()
+  if (hasErp(market) || wasTried(market)) return getEquityRiskPremium({ market })
+  markTried(market)
+  return fetchErp(market, userKey, false)
+}
 
-  if (!userKey) {
-    return stored?.erp > 0 ? shape(stored) : shape(null)
-  }
+/** Explicit user-triggered refresh. */
+export function refreshEquityRiskPremium({ market = 'IN', userKey = null } = {}) {
+  if (!userKey) { lastError = 'no Gemini key set'; emitLiveInputChange(); return getEquityRiskPremium({ market }) }
+  return fetchErp(market, userKey, true)
+}
 
-  if (!force && failedAt && Date.now() - failedAt < RETRY_LOCKOUT_MS) {
-    return stored?.erp > 0 ? shape(stored) : shape(null)
-  }
-
+async function fetchErp(market, userKey, force) {
   if (!inflight) {
     inflight = (async () => {
       try {
         const r = await fetch('/api/erp', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ market, force, userKey }),
+          body: JSON.stringify({ market, force, userKey, model: getAiModel() }),
         })
-        if (!r.ok) return null
         const j = await r.json().catch(() => null)
-        if (j?.erp > 0) {
-          const rec = { ...j, hadKey: true }
-          save(market, rec); failedAt = 0; lastError = null
-          return rec
+        if (r.ok && j?.erp > 0) {
+          lastError = null
+          saveLiveInput(keyFor(market), { ...j, hadKey: true })
+          return
         }
-        lastError = j?.detail || j?.error || 'no erp returned'
-        failedAt = Date.now()
-        return null
-      } catch (e) { lastError = e?.message || 'request failed'; failedAt = Date.now(); return null }
-      finally { inflight = null }
-    })()
+        lastError = j?.detail || j?.error || `request failed (${r.status})`
+      } catch (e) { lastError = e?.message || 'request failed' }
+      emitLiveInputChange()
+    })().finally(() => { inflight = null })
   }
-
-  const fresh = await inflight
-  return shape(fresh || stored)
+  await inflight
+  return getEquityRiskPremium({ market })
 }
 
 function shape(v) {
@@ -111,15 +100,7 @@ function shape(v) {
 
 export function clearErpCache() {
   try {
-    localStorage.removeItem('sa_erp_US')
-    localStorage.removeItem('sa_erp_IN')
+    for (const m of ['US', 'IN']) { localStorage.removeItem(keyFor(m)); localStorage.removeItem(triedKeyFor(m)) }
   } catch {}
-  failedAt = 0
   lastError = null
-}
-
-/** Explicit user-triggered refresh — bypasses the lockout. */
-export function refreshEquityRiskPremium({ market = 'IN', userKey = null } = {}) {
-  failedAt = 0
-  return getEquityRiskPremium({ market, userKey, force: true })
 }

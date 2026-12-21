@@ -939,7 +939,7 @@ function arTextOf(arData) {
  * locally and triggers nothing else.
  */
 function TwoEstimates({ state }) {
-  const { estimate, justified, form, setForm, sanity, riskFree, refreshRate } = useEstimate(state)
+  const { estimate, justified, form, setForm, sanity, riskFree, erp, refreshRate } = useEstimate(state)
   const cur = state.data?.currency === 'INR' ? '₹' : '$'
   const n = v => (v == null ? '—' : Math.round(v).toLocaleString('en-IN'))
   const [showSteps, setShowSteps] = useState(false)
@@ -974,10 +974,10 @@ function TwoEstimates({ state }) {
             <span className="text-slate-700"> · rate as of {riskFree.asOf}</span>
           )}
         </div>
-        {(riskFree?.stale || riskFree?.rate == null) && (
+        {(riskFree?.stale || riskFree?.rate == null || erp?.stale || erp?.erp == null) && (
           <div className="text-[10px] text-neutral mt-0.5">
-            {riskFree?.note}
-            <button onClick={() => refreshRate?.()}
+            {riskFree?.note} {erp?.note}
+            <button onClick={() => refreshRate?.()} title="Uses your Gemini key"
               className="text-accent hover:text-accent-light ml-1.5">↻ refresh</button>
           </div>
         )}
