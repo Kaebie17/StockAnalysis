@@ -47,6 +47,15 @@ export const METRICS = {
     csv: ['revenue', 'sales', 'totalRevenue'],
     needs: 'every margin, growth rate and multiple',
   },
+  // Operating expenses before interest and depreciation (Screener's "Expenses").
+  // Shown as the P&L's expenses block; no formula reads it.
+  expenses: {
+    table: 'income', label: 'Expenses', base: false,
+    yahoo: [], sec: [],
+    screener: ['expenses'],
+    expandFrom: null, ar: [], csv: ['expenses'],
+    needs: 'nothing — the expenses block in the data table',
+  },
   cogs: {
     table: 'income', label: 'Cost of materials / COGS', base: true,
     yahoo: ['costOfRevenue', 'reconciledCostOfRevenue'],
@@ -56,7 +65,9 @@ export const METRICS = {
     // carries a %. The parser decides from the LABEL, never from the magnitude:
     // "is it under 100?" would read a company with Rs45cr of material cost on
     // Rs1000cr revenue as 45% -> Rs450cr. Ten times wrong, silently.
-    screener: ['materialcost', 'costofmaterialsconsumed', 'rawmaterialcost'],
+    // Cost of materials consumed / raw material cost are COGS parts
+    // (sections.js), added with purchases of stock-in-trade and the change in inventories.
+    screener: ['materialcost', 'costofgoodssold', 'costofrevenue', 'costofsales'],
     pctOf: 'revenue',
     expandFrom: 'Expenses',
     ar: [/cost of materials? consumed/i, /raw materials? consumed/i,

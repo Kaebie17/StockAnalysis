@@ -37,7 +37,7 @@ const historyOf = (data, t) => (t === 'income' ? (data.reportedIncomeHistory || 
 // Assets, Current Liabilities, Net Profit) are left out on purpose: everything
 // under "Current liabilities" is not current liabilities' parts in any useful sense.
 const INHERITABLE = new Set([
-  'revenue', 'otherIncome', 'interest', 'depreciation', 'tax', 'reserves', 'totalDebt',
+  'revenue', 'otherIncome', 'expenses', 'cogs', 'interest', 'depreciation', 'tax', 'reserves', 'totalDebt',
   'cash', 'tradeReceivables', 'inventories', 'tradePayables', 'advanceFromCustomers', 'capex',
 ])
 
@@ -46,6 +46,16 @@ const INHERITABLE = new Set([
 // sign −1 = the line reduces the item ("Allowance for expected credit loss").
 const BUILTIN_PARTS = {
   income: {
+    // Ind AS prints the change in inventories already signed; Screener's
+    // "Change in Inventory" is the increase, so it is subtracted.
+    cogs: ['Cost of materials consumed', 'Cost of raw materials consumed', 'Raw material cost', 'Raw materials consumed',
+      'Purchases of stock-in-trade', 'Purchase of stock-in-trade', 'Purchases of traded goods',
+      'Changes in inventories of finished goods, work-in-progress and stock-in-trade',
+      'Changes in inventories of finished goods, stock-in-trade and work-in-progress', 'Changes in inventories',
+      ['Change in inventory', -1]],
+    expenses: ['Employee benefits expense', 'Employee benefit expense', 'Employee benefits expenses', 'Employee cost',
+      'Employee costs', 'Power and fuel', 'Other mfr. exp', 'Other manufacturing expenses', 'Manufacturing cost',
+      'Selling and admin', 'Selling and administration expenses', 'Other expenses'],
     revenue: ['Sale of products', 'Sale of goods', 'Sale of services', 'Income from services',
       'Other operating revenue', 'Other operating revenues', 'Other operating income',
       'Revenue from contracts with customers', 'Contract revenue', 'Export sales', 'Domestic sales'],
@@ -96,10 +106,7 @@ const BUILTIN_PARTS = {
 // Lines every filing prints that no calculation here uses — known, so they are
 // not left in Unplaced asking for a decision.
 const BUILTIN_OTHER = {
-  income: ['Expenses', 'Total expenses', 'Total income', 'Purchases of stock-in-trade', 'Purchase of stock-in-trade',
-    'Changes in inventories of finished goods, work-in-progress and stock-in-trade', 'Changes in inventories',
-    'Change in inventory', 'Employee benefits expense', 'Employee benefit expense', 'Employee cost', 'Other expenses',
-    'Power and fuel', 'Other mfr. exp', 'Selling and admin', 'Manufacturing cost', 'Excise duty', 'OPM', 'Sales growth',
+  income: ['Total expenses', 'Total income', 'Excise duty', 'OPM', 'Sales growth',
     'Profit before exceptional items and tax', 'Other comprehensive income', 'Total comprehensive income',
     'Total comprehensive income for the year', 'Items that will not be reclassified to profit or loss',
     'Items that will be reclassified to profit or loss', 'Income tax relating to these items', 'Basic', 'Diluted',
@@ -211,6 +218,28 @@ function aliasField(tableType, norm) {
     if (m.table === t && (m.screener || []).includes(norm)) return key
   }
   return null
+}
+
+// Items that add into another item's total as a part (Expenses = COGS + its lines).
+const CHILD_PARTS = { expenses: ['cogs'] }
+
+// The P&L as the data table shows it: each block's item heads it, with the
+// items listed under it. Anything not listed follows in metrics.js order.
+const LAYOUT = {
+  income: [
+    ['revenue'], ['otherIncome'], ['expenses', ['cogs', 'grossProfit']], ['ebitda'], ['operatingProfit', ['ebit']],
+    ['interest'], ['depreciation'], ['exceptionalItems'], ['profitBeforeTax'], ['tax'],
+    ['netProfit', ['exceptionalItemsAT', 'profitExclExceptional', 'profitForEPS', 'profitForPE', 'profitFromAssociates', 'minorityInterest']],
+    ['eps'], ['dividendPayout'],
+  ],
+}
+/** [{ key, children: [key] }] for one statement's data table. */
+export function layoutFor(tableType) {
+  const t = metricsTable(tableType)
+  const keys = Object.keys(METRICS).filter(k => METRICS[k].table === t)
+  const listed = (LAYOUT[t] || []).filter(([k]) => METRICS[k]).map(([key, children = []]) => ({ key, children: children.filter(c => METRICS[c]) }))
+  const seen = new Set(listed.flatMap(b => [b.key, ...b.children]))
+  return [...listed, ...keys.filter(k => !seen.has(k)).map(key => ({ key, children: [] }))]
 }
 
 /** Sections for one statement, in metrics.js order: [{ key, label }]. */
@@ -341,20 +370,24 @@ export function applySections(data) {
     // Items that held a from-lines value before but have no lines now.
     for (const r of hist) for (const [k, v] of Object.entries(r)) if (v?.status === 'fromLines') touched.add(k)
     if (!touched.size || !hist.length) continue
+    // A child item (COGS) is worked out before the item it adds into (Expenses).
+    const order = [...touched].sort((a, b) => (CHILD_PARTS[a] ? 1 : 0) - (CHILD_PARTS[b] ? 1 : 0))
     let histChanged = false
     const newHist = hist.map(row => {
       let next = row
-      for (const section of touched) {
+      for (const section of order) {
         const existing = row[section]
-        if (existing && existing.status !== 'fromLines') continue   // reported wins
         const mine = lines.filter(f => f.section === section)
         const total = mine.find(f => f.role === 'total' && val(row[f.key]) != null)
-        const parts = mine.filter(f => f.role !== 'total' && val(row[f.key]) != null)
+        const parts = partsOf(next, section, mine)
+        // Reported wins — unless the "reported" figure is just one of its own
+        // parts, taken for the whole by an older import (COGS = raw material cost).
+        if (existing && existing.status !== 'fromLines' && !isOnePart(val(existing), parts)) continue
         let value = null, formula = null, partial = false
         if (total) { value = val(row[total.key]); formula = total.label }
-        else if (parts.length) {
-          value = parts.reduce((s, f) => s + (f.sign ?? 1) * val(row[f.key]), 0)
-          formula = parts.map(f => f.label).join(' + ')
+        else if (parts.length && (mine.length || existing?.status === 'fromLines')) {
+          value = parts.reduce((s, p) => s + p.sign * p.value, 0)
+          formula = parts.map(p => p.label).join(' + ')
           partial = true
         }
         if (value != null && METRICS[section]?.alwaysPositive) value = Math.abs(value)
@@ -372,6 +405,19 @@ export function applySections(data) {
   }
   return out
 }
+
+// A section's parts in one year: its part lines, plus any child item it adds up.
+function partsOf(row, section, mine) {
+  const out = mine.filter(f => f.role !== 'total' && val(row[f.key]) != null)
+    .map(f => ({ label: f.label, value: val(row[f.key]), sign: f.sign ?? 1 }))
+  for (const c of CHILD_PARTS[section] || []) {
+    if (val(row[c]) != null) out.unshift({ label: METRICS[c]?.label || c, value: val(row[c]), sign: 1 })
+  }
+  return out
+}
+const isOnePart = (v, parts) => v != null && parts.length >= 2
+  && parts.some(p => Math.abs(p.value - v) <= Math.max(Math.abs(v) * 1e-4, 1))
+  && Math.abs(parts.reduce((s, p) => s + p.sign * p.value, 0) - v) > Math.max(Math.abs(v) * 0.01, 1)
 
 /**
  * Warnings only — nothing here changes a figure.
@@ -394,9 +440,9 @@ export function sectionChecks(data, tableType) {
           message: `${row.year}: built from ${cur.parts} line${cur.parts === 1 ? '' : 's'} — may be incomplete` })
         continue
       }
-      const parts = mine.filter(f => f.role !== 'total' && val(row[f.key]) != null)
+      const parts = partsOf(row, section, mine)
       if (parts.length < 2) continue
-      const sum = parts.reduce((s, f) => s + (f.sign ?? 1) * val(row[f.key]), 0)
+      const sum = parts.reduce((s, p) => s + p.sign * p.value, 0)
       const ref = val(cur)
       const s = METRICS[section]?.alwaysPositive ? Math.abs(sum) : sum
       if (Math.abs(s - ref) > Math.max(Math.abs(ref) * 0.01, div * 0.6)) {
@@ -404,6 +450,14 @@ export function sectionChecks(data, tableType) {
           message: `${row.year}: lines add to ${fmt(s)}, item shows ${fmt(ref)} ${unit} — a line may be missing or misplaced` })
       }
     }
+  }
+  // One "may be incomplete" note per item, not one per year.
+  for (const [section, list] of Object.entries(out)) {
+    const partial = list.filter(c => c.kind === 'partial')
+    if (partial.length < 2) continue
+    const first = partial[0].year, last = partial[partial.length - 1].year
+    out[section] = [{ year: last, kind: 'partial', message: `${first}–${last}: added up from its lines — a line may be missing` },
+      ...list.filter(c => c.kind !== 'partial')]
   }
   out.unplaced = lines.filter(f => f.section == null).length
   return out

@@ -75,7 +75,12 @@ export default function ChangeNotice() {
   const diff = useMemo(() => {
     if (!stable || !prev) return null
     const fig = []
+    // An item this ticker never had a figure for (a newly added item, e.g.
+    // Expenses) is new structure, not a changed figure.
+    const prevFields = new Set(Object.keys(prev.values || {}).map(k => { const [t, , f] = k.split('|'); return `${t}|${f}` }))
     for (const k of new Set([...Object.keys(prev.values || {}), ...Object.keys(stable.values)])) {
+      const [t, , f] = k.split('|')
+      if (!(k in (prev.values || {})) && !prevFields.has(`${t}|${f}`) && f === 'expenses') continue
       const a = prev.values?.[k], b = stable.values[k]
       if (differs(a, b)) fig.push({ k, a, b })
     }

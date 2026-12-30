@@ -9,7 +9,7 @@ import { marketOf } from '../../engine/requiredReturn.js'
 import { getRiskFreeRate, refreshRiskFreeRate } from '../../api/riskFreeClient.js'
 import { getEquityRiskPremium, refreshEquityRiskPremium } from '../../api/erpClient.js'
 import { getAiKey } from '../../utils/aiKey.js'
-import { OTHER, sectionsFor, sectionLabel, sectionChecks, learnedEntries, builtinEntries, onRepoChange, getRepoVersion, metricsTable } from '../../engine/sections.js'
+import { OTHER, sectionsFor, sectionLabel, sectionChecks, layoutFor, learnedEntries, builtinEntries, onRepoChange, getRepoVersion, metricsTable } from '../../engine/sections.js'
 import { saveRepoEntries, deleteRepoEntry } from '../../utils/db.js'
 import { aiPlaceUnplaced } from '../../api/lineAiClient.js'
 import Modal from '../Modal.jsx'
@@ -396,8 +396,8 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   // ── Filing lines under their sections ──
   const onLineDrop = section => key => moveLine(key, section)
   const labelCount = lineFields.reduce((acc, f) => ({ ...acc, [f.normalizedLabel]: (acc[f.normalizedLabel] || 0) + 1 }), {})
-  const renderLine = f => (
-    <EditableRow key={f.key} field={f.key} years={years} indent
+  const renderLine = (f, depth = 1) => (
+    <EditableRow key={f.key} field={f.key} years={years} indent={depth}
       label={(labelCount[f.normalizedLabel] > 1 && f.context?.heading ? `${f.label} · ${f.context.heading}` : f.label)
         + ((f.sign ?? 1) < 0 && f.section && f.section !== OTHER ? ' (−)' : '')}
       cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
@@ -428,6 +428,43 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
       {extra}
     </GroupRow>
   )
+  // One item: its row (the block's header when it has lines or items under it,
+  // carrying the totals), its warnings, its lines, its normalized and computed
+  // rows, then the items listed under it in the statement layout.
+  const shown = new Set(shownTrackedKeys)
+  const renderItem = (field, depth, children = []) => {
+    const kids = children.filter(c => shown.has(c))
+    const lines = linesBySection[field] || []
+    const label = METRICS[field]?.label || field
+    return (
+      <React.Fragment key={field}>
+        <EditableRow label={label} field={field} years={years} indent={depth}
+          bold={lines.length > 0 || kids.length > 0}
+          cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
+          commitCell={commitCell} cellKey={cellKey}
+          assignmentNote={assignmentSummary(data, field)}
+          onNavigate={() => goToFormulas(field)}
+          focused={focusField === field}
+          consumers={consumersOf(data, field)} table={table}
+          onDropAssignment={payload => handleDropAssignment(payload, field, label)}
+          onDropLine={onLineDrop(field)} dropSection={field} fromLines={history.some(r => r?.[field]?.status === 'fromLines')}
+        />
+        {renderChecks(field)}
+        {lines.map(f => renderLine(f, depth + 1))}
+        <EditableRow label={`${label} (Normalized)`} field={`${field}${NORM_SUFFIX}`} years={years} indent={depth}
+          cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
+          commitCell={commitCell} cellKey={cellKey} muted
+          focused={focusField === field}
+          div={div} reportedValueFor={y => committedFor(y, field)}
+        />
+        {(computedRowsByAnchor[field] || []).map(renderComputedRow)}
+        {kids.map(c => renderItem(c, depth + 1))}
+      </React.Fragment>
+    )
+  }
+  // A block shows when its item or any item under it has something to show.
+  const blocks = layoutFor(table).filter(b => shown.has(b.key) || b.children.some(c => shown.has(c)))
+
   const reviewCount = learnedEntries().filter(e => e.status === 'auto').length
   const unplacedLines = linesBySection.__unplaced || []
   const otherLines = linesBySection[OTHER] || []
@@ -512,30 +549,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
               </tr>
             </thead>
             <tbody>
-              {shownTrackedKeys.map(field => (
-                <React.Fragment key={field}>
-                  <EditableRow label={METRICS[field]?.label || field} field={field} years={years}
-                    bold={linesBySection[field]?.length > 0}
-                    cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
-                    commitCell={commitCell} cellKey={cellKey}
-                    assignmentNote={assignmentSummary(data, field)}
-                    onNavigate={() => goToFormulas(field)}
-                    focused={focusField === field}
-                    consumers={consumersOf(data, field)} table={table}
-                    onDropAssignment={payload => handleDropAssignment(payload, field, METRICS[field]?.label || field)}
-                    onDropLine={onLineDrop(field)} dropSection={field} fromLines={history.some(r => r?.[field]?.status === 'fromLines')}
-                  />
-                  {renderChecks(field)}
-                  {(linesBySection[field] || []).map(renderLine)}
-                  <EditableRow label={`${METRICS[field]?.label || field} (Normalized)`} field={`${field}${NORM_SUFFIX}`} years={years}
-                    cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
-                    commitCell={commitCell} cellKey={cellKey} muted
-                    focused={focusField === field}
-                    div={div} reportedValueFor={y => committedFor(y, field)}
-                  />
-                  {(computedRowsByAnchor[field] || []).map(renderComputedRow)}
-                </React.Fragment>
-              ))}
+              {blocks.map(b => renderItem(b.key, 0, b.children))}
               {customFields.map(f => (
                 <React.Fragment key={f.key}>
                   <EditableRow label={f.label} field={f.key} years={years}
@@ -706,7 +720,7 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
   return (
     <>
     <tr
-      className={'border-b border-navy-800/50' + (focused ? ' bg-accent/10' : '') + (dragOver ? ' bg-accent/20' : bold ? ' bg-navy-800' : '')}
+      className={'border-b border-navy-800/50' + (focused ? ' bg-accent/10' : '') + (dragOver ? ' bg-accent/20' : bold && !indent ? ' bg-navy-800' : '')}
       data-line-drop={onDropLine ? (dropSection ?? '') : undefined}
       onDragOver={(onDropAssignment || onDropLine) ? e => { e.preventDefault(); setDragOver(true) } : undefined}
       onDragLeave={(onDropAssignment || onDropLine) ? () => setDragOver(false) : undefined}
@@ -721,7 +735,7 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
         if (payload) onDropAssignment(payload)
       } : undefined}
     >
-      <td className={'py-1 sticky left-0 pr-2 min-w-[11rem] ' + (indent ? 'pl-5 max-w-[16rem] cursor-grab ' : '') + (focused ? 'bg-accent/10' : dragOver ? 'bg-accent/20' : bold ? 'bg-navy-800' : 'bg-navy-900') + ' ' + (muted ? 'text-slate-500 italic' : indent ? 'text-slate-400' : bold ? 'text-slate-100 font-semibold' : 'text-slate-300')}
+      <td className={'py-1 sticky left-0 pr-2 min-w-[11rem] ' + (indent >= 2 ? 'pl-9 ' : indent ? 'pl-5 ' : '') + (dragLine ? 'max-w-[16rem] cursor-grab ' : '') + (focused ? 'bg-accent/10' : dragOver ? 'bg-accent/20' : bold && !indent ? 'bg-navy-800' : 'bg-navy-900') + ' ' + (muted ? 'text-slate-500 italic' : dragLine ? 'text-slate-400' : bold ? 'text-slate-100 font-semibold' : 'text-slate-300')}
         ref={dragLine ? touchRef : undefined}
         style={dragLine ? { WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' } : undefined}
         draggable={!!dragLine}
@@ -731,7 +745,7 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
         {fromLines && (
           <span className="ml-1 text-[10px] text-neutral" title="Years with no reported figure are the sum of the lines below">Σ</span>
         )}
-        {!indent && (
+        {!dragLine && (
           <button onClick={() => { setShowPaste(s => !s); setPasteWarning('') }}
             title="Bulk-fill this row from a paste" className="ml-1 text-slate-600 hover:text-accent">📋</button>
         )}

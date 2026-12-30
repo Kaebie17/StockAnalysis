@@ -164,8 +164,13 @@ export async function screenerXlsxToPaste(arrayBuffer, sheets = null) {
     const adjShares = rows.find(r => label(r[0]) === 'adjusted equity shares in cr')
     const shares = adjShares && pl.headers.map((_, i) => num(adjShares[i + 1]))
     const np = g('net profit')
+    const expenses = sales && opProfit && zipWith((sl, op) => (sl != null && op != null ? sl - op : null), sales, opProfit)
     text.income = toText(pl.headers, [
-      ['Sales', sales], ['Raw Material Cost', g('raw material cost')], ['Operating Profit', opProfit],
+      ['Sales', sales], ['Expenses', expenses],
+      ['Raw Material Cost', g('raw material cost')], ['Change in Inventory', g('change in inventory')],
+      ['Power and Fuel', g('power and fuel')], ['Other Mfr. Exp', g('other mfr. exp')], ['Employee Cost', g('employee cost')],
+      ['Selling and admin', g('selling and admin')], ['Other Expenses', g('other expenses')],
+      ['Operating Profit', opProfit],
       ['Other Income', g('other income')], ['Interest', g('interest')], ['Depreciation', g('depreciation')],
       ['Profit before tax', g('profit before tax')], ['Tax', g('tax')], ['Net Profit', np],
       ['EPS in Rs', np && shares && zipWith((p, s) => (p != null && s > 0 ? p / s : null), np, shares)],
