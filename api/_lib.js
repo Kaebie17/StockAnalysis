@@ -87,4 +87,20 @@ function rateLimit(req, res, { max = 60, windowMs = 60_000, keyPrefix = '' } = {
   return true
 }
 
-module.exports = { checkOrigin, requireOrigin, rateLimit, ALLOWED_ORIGINS }
+// Gemini's error.message is generic for 429s ("You exceeded your current
+// quota…"); which quota, its limit and the retry delay live in error.details.
+function geminiErrorDetail(data, status) {
+  const err = data?.error
+  const parts = [err?.message || `HTTP ${status}`]
+  for (const d of err?.details || []) {
+    for (const v of d?.violations || []) {
+      if (!v?.quotaMetric && !v?.quotaId) continue
+      const dims = v.quotaDimensions ? Object.entries(v.quotaDimensions).map(([k, x]) => `${k}=${x}`).join(', ') : ''
+      parts.push(`quota: ${v.quotaId || v.quotaMetric}${v.quotaValue != null ? `, limit ${v.quotaValue}` : ''}${dims ? ` (${dims})` : ''}`)
+    }
+    if (d?.retryDelay) parts.push(`retry in ${d.retryDelay}`)
+  }
+  return parts.join(' | ')
+}
+
+module.exports = { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, ALLOWED_ORIGINS }

@@ -29,7 +29,7 @@
 // getting a real, small-cap Indian ticker symbol right matters more here
 // than in a single-company classification.
 
-import { checkOrigin, requireOrigin, rateLimit } from './_lib.js'
+import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail } from './_lib.js'
 
 const DEFAULT_MODEL = 'gemini-2.5-flash'
 const MAX_PEERS = 20
@@ -91,7 +91,7 @@ export default async function handler(req, res) {
 
     const data = await r.json().catch(() => null)
     if (!r.ok) {
-      const detail = data?.error?.message || `HTTP ${r.status}`
+      const detail = geminiErrorDetail(data, r.status)
       console.warn('[suggestPeers] gemini error', r.status, detail)
       return res.status(200).json({ peers: null, error: 'fetch_failed', detail })
     }

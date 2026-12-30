@@ -16,7 +16,7 @@
 //      stale-but-real rate is better than an invented one, and the client shows
 //      how old it is.
 
-import { checkOrigin, requireOrigin, rateLimit } from './_lib.js'
+import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail } from './_lib.js'
 
 const DEFAULT_MODEL = 'gemini-2.5-flash'
 
@@ -115,7 +115,7 @@ export default async function handler(req, res) {
       // The status and message, not just "failed" — a 400 from a bad model name
       // and a 403 from a restricted key need completely different fixes, and the
       // client was showing the same nothing for both.
-      const detail = data?.error?.message || `HTTP ${r.status}`
+      const detail = geminiErrorDetail(data, r.status)
       console.warn('[riskfree] gemini error', r.status, detail)
       return res.status(200).json({ ...fallback(cached, 'fetch_failed'), detail })
     }

@@ -25,7 +25,7 @@
 //      outside it is a model error, not a market event.
 //   2. Failure returns the LAST GOOD value with its date, never a default.
 
-import { checkOrigin, requireOrigin, rateLimit } from './_lib.js'
+import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail } from './_lib.js'
 
 const DEFAULT_MODEL = 'gemini-2.5-flash'
 
@@ -105,7 +105,7 @@ export default async function handler(req, res) {
 
     const data = await r.json().catch(() => null)
     if (!r.ok) {
-      const detail = data?.error?.message || `HTTP ${r.status}`
+      const detail = geminiErrorDetail(data, r.status)
       console.warn('[erp] gemini error', r.status, detail)
       return res.status(200).json({ ...fallback(cached, 'fetch_failed'), detail })
     }

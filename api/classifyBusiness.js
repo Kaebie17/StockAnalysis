@@ -21,7 +21,7 @@
 // choice over an unverified production import. KEEP IN SYNC WITH
 // src/engine/businessProfileEnums.js IF EITHER CHANGES.
 
-import { checkOrigin, requireOrigin, rateLimit } from './_lib.js'
+import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail } from './_lib.js'
 
 const DEFAULT_MODEL = 'gemini-2.5-flash'
 const MIN_SUMMARY_WORDS = 40   // below this, fall back to grounded search instead of classifying thin/absent text
@@ -108,7 +108,7 @@ export default async function handler(req, res) {
 
     const data = await r.json().catch(() => null)
     if (!r.ok) {
-      const detail = data?.error?.message || `HTTP ${r.status}`
+      const detail = geminiErrorDetail(data, r.status)
       console.warn('[classifyBusiness] gemini error', r.status, detail)
       return res.status(200).json({ businessModel: null, error: 'fetch_failed', detail })
     }

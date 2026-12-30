@@ -6,7 +6,7 @@
 // Returns { text: null } on any failure so the client falls back to the
 // built-in boilerplate.
 
-import { checkOrigin, rateLimit } from './_lib.js'
+import { checkOrigin, rateLimit, geminiErrorDetail } from './_lib.js'
 
 const DEFAULT_MODEL = 'gemini-2.5-flash'   // current stable; fallback if not provided by client
 
@@ -77,7 +77,7 @@ export default async function handler(req, res) {
     if (!r.ok) {
       // Log the full body server-side; return only the status. A Gemini error
       // body can echo the prompt back, so it shouldn't reach the client either.
-      console.warn('[analyze] gemini error', r.status, JSON.stringify(data).slice(0, 800))
+      console.warn('[analyze] gemini error', r.status, geminiErrorDetail(data, r.status))
       res.status(200).json({ text: null, error: `gemini ${r.status}` })
       return
     }
