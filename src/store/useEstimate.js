@@ -72,10 +72,9 @@ const getVersion = () => revisionVersion
 
 /**
  * Module-level risk-free / ERP state, shared by every useEstimate instance —
- * both are properties of the market, not of a ticker. Stored values only: the
- * single automatic AI try lives in AppContext's ticker-load effect, and this
- * re-reads whenever a value is saved (that try, a manual refresh, a sync pull)
- * or a fetch fails (so its error note shows).
+ * both are properties of the market, not of a ticker. Stored values only —
+ * re-read whenever a value is saved (manual refresh, sync pull) or a refresh
+ * fails (so its error note shows).
  */
 let rfState = null
 let erpState = null

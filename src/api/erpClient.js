@@ -2,9 +2,8 @@
  * src/api/erpClient.js — the equity risk premium, cached across sessions and
  * synced across devices.
  *
- * Mirrors src/api/riskFreeClient.js exactly: one automatic try per device per
- * market (only when nothing is stored or synced, never retried on its own),
- * otherwise only an explicit refresh calls the API.
+ * Mirrors src/api/riskFreeClient.js exactly: never fetched automatically, only
+ * an explicit refresh calls the API.
  *
  * Never substitutes a default. Where no live ERP is available, callers fall
  * back to the static ERP_BY_MARKET constant (requiredReturn.js) — that
@@ -12,19 +11,14 @@
  * layered on top of it.
  */
 import { loadLiveInput, saveLiveInput, emitLiveInputChange } from '../utils/db.js'
-import { initialPullSettled } from '../sync/sync.js'
 import { getAiModel } from '../utils/aiKey.js'
 
 const keyFor = (market) => `sa_erp_${market}`
-const triedKeyFor = (market) => `sa_erp_tried_${market}`
 const STALE_AFTER_MS = 180 * 24 * 60 * 60 * 1000      // six months — say so loudly
 
 let inflight = null
 let lastError = null
 
-const hasErp = (market) => loadLiveInput(keyFor(market))?.erp > 0
-function wasTried(market) { try { return !!localStorage.getItem(triedKeyFor(market)) } catch { return false } }
-function markTried(market) { try { localStorage.setItem(triedKeyFor(market), String(Date.now())) } catch {} }
 
 /**
  * The stored ERP — never calls the API.
@@ -35,15 +29,6 @@ function markTried(market) { try { localStorage.setItem(triedKeyFor(market), Str
  */
 export function getEquityRiskPremium({ market = 'IN' } = {}) {
   return shape(loadLiveInput(keyFor(market)))
-}
-
-/** The single automatic try — waits for the first sync pull before deciding. */
-export async function autoFetchErpOnce({ market = 'IN', userKey = null } = {}) {
-  if (hasErp(market) || !userKey || wasTried(market)) return getEquityRiskPremium({ market })
-  await initialPullSettled()
-  if (hasErp(market) || wasTried(market)) return getEquityRiskPremium({ market })
-  markTried(market)
-  return fetchErp(market, userKey, false)
 }
 
 /** Explicit user-triggered refresh. */
@@ -100,7 +85,7 @@ function shape(v) {
 
 export function clearErpCache() {
   try {
-    for (const m of ['US', 'IN']) { localStorage.removeItem(keyFor(m)); localStorage.removeItem(triedKeyFor(m)) }
+    for (const m of ['US', 'IN']) localStorage.removeItem(keyFor(m))
   } catch {}
   lastError = null
 }

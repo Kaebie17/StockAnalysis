@@ -17,8 +17,8 @@ import { queuePush } from '../sync/sync.js'
 import { useSync } from '../sync/SyncProvider.jsx'
 import { listRevisions } from '../utils/db.js'
 import { fetchPeerCandidates, clearPeersCache } from '../api/peersClient.js'
-import { getRiskFreeRate, autoFetchRiskFreeOnce } from '../api/riskFreeClient.js'
-import { getEquityRiskPremium, autoFetchErpOnce } from '../api/erpClient.js'
+import { getRiskFreeRate } from '../api/riskFreeClient.js'
+import { getEquityRiskPremium } from '../api/erpClient.js'
 import { getAiKey } from '../utils/aiKey.js'
 import { computeBeta } from '../engine/beta.js'
 import { fetchIndexHistory } from '../api/marketRegime.js'
@@ -917,15 +917,11 @@ export function AppProvider({ children }) {
       if (cancelled) return
       dispatch({ type: 'SET_LIVE_INPUTS', peers, liveRiskFree: getRiskFreeRate({ market }).rate, liveErp: getEquityRiskPremium({ market }).erp, market })
     })
-    // Stored rate/ERP are used as-is. These spend an AI call only once per
-    // device per market, when nothing is stored or synced; a value they land
-    // arrives through the onLiveInputChange subscription below.
-    autoFetchRiskFreeOnce({ market, userKey: getAiKey() })
-    autoFetchErpOnce({ market, userKey: getAiKey() })
     return () => { cancelled = true }
   }, [state.ticker, state.status])
 
-  // A rate/ERP saved by the auto try, a manual refresh or a sync pull.
+  // Stored rate/ERP only — never fetched automatically. Picks up a value saved
+  // by a manual refresh or a sync pull.
   useEffect(() => onLiveInputChange(() => {
     const market = liveMarketRef.current
     if (!market) return

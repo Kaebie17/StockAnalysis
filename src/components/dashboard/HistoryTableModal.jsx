@@ -1295,7 +1295,7 @@ function InputFormulaRow({ data, formula }) {
 
   useEffect(() => {
     let live = true
-    fetcher.get({ market, userKey: getAiKey() }).then(r => { if (live) setResult(fetcher.shape(r)) })
+    Promise.resolve(fetcher.get({ market })).then(r => { if (live) setResult(fetcher.shape(r)) })   // stored value only, no API call
     return () => { live = false }
   }, [market])
 

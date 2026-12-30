@@ -2,32 +2,23 @@
  * src/api/riskFreeClient.js — the risk-free rate, cached across sessions and
  * synced across devices (db.js "liveInputs").
  *
- * Every fetch costs an AI call the user is paying for, so the API is hit in
- * only two ways:
- *   - autoFetchRiskFreeOnce(): ONE automatic try per device per market, ever —
- *     only when nothing is stored locally or arrived via sync. A failure is
- *     remembered across reloads, so it is never retried on its own.
- *   - refreshRiskFreeRate(): an explicit click.
- * A stored rate is reused however old; its age is shown and the user decides.
+ * Every fetch costs an AI call the user is paying for, so the API is only ever
+ * hit from an explicit click (refreshRiskFreeRate) — never automatically. A
+ * stored or synced rate is reused however old; its age is shown.
  *
  * Never substitutes a default. Where no rate is available the fundamentals-based
  * estimate simply doesn't render and says why — a made-up risk-free rate would
  * silently move every justified multiple in the app.
  */
 import { loadLiveInput, saveLiveInput, emitLiveInputChange } from '../utils/db.js'
-import { initialPullSettled } from '../sync/sync.js'
 import { getAiModel } from '../utils/aiKey.js'
 
 const keyFor = (market) => `sa_riskfree_${market}`
-const triedKeyFor = (market) => `sa_riskfree_tried_${market}`
 const STALE_AFTER_MS = 180 * 24 * 60 * 60 * 1000      // six months — say so loudly
 
 let inflight = null
 let lastError = null
 
-const hasRate = (market) => loadLiveInput(keyFor(market))?.rate > 0
-function wasTried(market) { try { return !!localStorage.getItem(triedKeyFor(market)) } catch { return false } }
-function markTried(market) { try { localStorage.setItem(triedKeyFor(market), String(Date.now())) } catch {} }
 
 /**
  * The stored rate — never calls the API.
@@ -37,15 +28,6 @@ function markTried(market) { try { localStorage.setItem(triedKeyFor(market), Str
  */
 export function getRiskFreeRate({ market = 'IN' } = {}) {
   return shape(loadLiveInput(keyFor(market)))
-}
-
-/** The single automatic try — waits for the first sync pull before deciding. */
-export async function autoFetchRiskFreeOnce({ market = 'IN', userKey = null } = {}) {
-  if (hasRate(market) || !userKey || wasTried(market)) return getRiskFreeRate({ market })
-  await initialPullSettled()
-  if (hasRate(market) || wasTried(market)) return getRiskFreeRate({ market })
-  markTried(market)
-  return fetchRate(market, userKey, false)
 }
 
 /** Explicit user-triggered refresh. */
@@ -106,7 +88,7 @@ function shape(v) {
 
 export function clearRiskFreeCache() {
   try {
-    for (const m of ['US', 'IN']) { localStorage.removeItem(keyFor(m)); localStorage.removeItem(triedKeyFor(m)) }
+    for (const m of ['US', 'IN']) localStorage.removeItem(keyFor(m))
     localStorage.removeItem('sa_riskfree')   // legacy market-blind key
   } catch {}
   lastError = null
