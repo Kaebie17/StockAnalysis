@@ -13,6 +13,7 @@ import { OTHER, sectionsFor, sectionLabel, sectionChecks, placementNote, learned
 import { saveRepoEntries, deleteRepoEntry } from '../../utils/db.js'
 import { aiPlaceUnplaced } from '../../api/lineAiClient.js'
 import Modal from '../Modal.jsx'
+import AddHistoryModal from './AddHistoryModal.jsx'
 
 /**
  * HistoryTableModal — click-to-edit view of the actual stored history.
@@ -104,7 +105,7 @@ function assignmentSummary(data, field) {
 }
 
 export default function HistoryTableModal({ open, onClose, initialFocus }) {
-  const { state, editHistoryCells, addCustomField, removeCustomField, mergeCustomFields, setGrowthMethodWindow, moveFieldAssignment, moveLine } = useApp()
+  const { state, editHistoryCells, addCustomField, removeCustomField, mergeCustomFields, setGrowthMethodWindow, moveFieldAssignment, moveLine, applyPastedTable } = useApp()
   useSyncExternalStore(onRepoChange, getRepoVersion)   // re-render when the repository changes
   const data = state?.data
   const currency = data?.currency
@@ -122,6 +123,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   // instead of just landing on an undifferentiated list.
   const [focusField, setFocusField] = useState(null)
   const [showOther, setShowOther] = useState(false)
+  const [addHistoryOpen, setAddHistoryOpen] = useState(false)
   const [aiState, setAiState] = useState(null)        // { busy } | { note } after "Place with AI"
   // The last output value the user actually saw for each formula, per
   // basis: { [formulaKey]: { reported, normalized } } — session-only
@@ -438,9 +440,11 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   }
 
   return (
+    <>
     <Modal
       open={open}
       onClose={onClose}
+      dismissible={!addHistoryOpen}
       title="Data table"
       subtitle={`As-reported history, editable cell by cell. Values in ${currency === 'INR' ? '₹' : '$'}${unit} unless noted. Nothing is saved until you confirm.`}
       widthClass="sm:max-w-4xl"
@@ -461,6 +465,10 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
         </div>
       }
     >
+      <button onClick={() => setAddHistoryOpen(true)}
+        className="btn-ghost text-sm w-full inline-flex items-center justify-center">
+        ＋ Add more history (paste or Excel upload)
+      </button>
       <div className="flex gap-2">
         {TABLES.map(t => (
           <button key={t.key}
@@ -624,6 +632,9 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
         </>
       )}
     </Modal>
+    <AddHistoryModal open={addHistoryOpen} onClose={() => setAddHistoryOpen(false)}
+      ticker={state?.ticker} onApplyAll={applyPastedTable} zIndexClass="z-[60]" />
+    </>
   )
 }
 

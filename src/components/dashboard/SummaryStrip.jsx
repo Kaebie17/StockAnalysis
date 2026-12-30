@@ -54,7 +54,7 @@ function getVerdict(valSignal, techLabel, qualLabel) {
   return VERDICTS[key] || VERDICTS.DEFAULT
 }
 
-export default function SummaryStrip({ onExpand, expanded, detail, onAddHistory }) {
+export default function SummaryStrip({ onExpand, expanded, detail }) {
   const { state } = useApp()
   const { valuation, quality, technicals, ratioResult, marketExpectation } = state
   const [newsOpen, setNewsOpen] = useState(false)
@@ -261,12 +261,6 @@ export default function SummaryStrip({ onExpand, expanded, detail, onAddHistory 
             <div>
                <div className="flex items-center justify-between mb-1">
                 <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Combined Verdict</div>
-                {onAddHistory && (
-                  <button onClick={onAddHistory}
-                    className="text-xs text-accent hover:text-accent-light shrink-0">
-                    Add more history →
-                  </button>
-                )}
               </div>
               <p className="text-sm text-slate-200 leading-relaxed">{verdict}</p>
               <AIVerdict />

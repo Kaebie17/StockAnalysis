@@ -57,7 +57,7 @@ const pasteScale = (currency, ticker) =>
  * all, review, and one confirm routes each to where it belongs: financials extend
  * the history series, promoter holding is saved to the store (Block-5 gate input).
  */
-export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, focusTable = null }) {
+export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, focusTable = null, zIndexClass }) {
   const { state: appState, setQualInputs } = useApp()
   const currency = appState?.data?.currency
   const [pasteText, setPasteText] = useState({ income: '', quarterly: '', balance: '', cashflow: '', holdings: '' })
@@ -242,6 +242,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
         ? 'Expand the sub-rows Screener collapses by default, then paste the table again.'
         : 'Paste any Screener tables — financials extend history, shareholding feeds Quality & Moat'}
       widthClass="sm:max-w-4xl"
+      zIndexClass={zIndexClass}
     >
         {!applied && workbook ? (
           <WorkbookImport workbook={workbook} isInr={pasteScale(currency, ticker) === 1e7}

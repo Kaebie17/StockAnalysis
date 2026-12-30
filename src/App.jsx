@@ -13,7 +13,6 @@ import EmptyState from './components/dashboard/EmptyState.jsx'
 import DataGapBanner from './components/dashboard/DataGapBanner.jsx'
 import ChangeNotice from './components/dashboard/ChangeNotice.jsx'
 import GapFillModal from './components/dashboard/GapFillModal.jsx'
-import AddHistoryModal from './components/dashboard/AddHistoryModal.jsx'
 import PeerSelectModal from './components/dashboard/PeerSelectModal.jsx'
 import ScoringStudio from './components/studio/ScoringStudio.jsx'
 import MoatQualityPanel from './components/dashboard/MoatQualityPanel.jsx'
@@ -32,7 +31,6 @@ function Dashboard() {
   const [expanded, setExpanded] = useState(null)
   const [studioOpen, setStudioOpen] = useState(false)
   const [gapFillOpen, setGapFillOpen] = useState(false)
-  const [addHistoryOpen, setAddHistoryOpen] = useState(false)
   const [peerModalOpen, setPeerModalOpen] = useState(false)
   // Which ticker the auto-open has already fired (or been dismissed) for —
   // without this, closing the modal with coverage still below the floor
@@ -100,7 +98,7 @@ function Dashboard() {
           ? <EmptyState />
           : <>
               <ChangeNotice />
-              <SummaryStrip onExpand={handleExpand} expanded={expanded} onAddHistory={() => setAddHistoryOpen(true)} detail={
+              <SummaryStrip onExpand={handleExpand} expanded={expanded} detail={
                 <div className="space-y-4">
                   <BetaWindowPicker />
                   <PeerWeightSlider peerBand={peerBand} />
@@ -186,12 +184,6 @@ function Dashboard() {
         onApply={applyPastedTable}
       />
 
-      <AddHistoryModal
-        open={addHistoryOpen}
-        onClose={() => setAddHistoryOpen(false)}
-        ticker={state.ticker}
-        onApplyAll={applyPastedTable}
-      />
 
       <PeerSelectModal
         open={peerModalOpen}
