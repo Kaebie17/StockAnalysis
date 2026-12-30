@@ -9,7 +9,7 @@ import { marketOf } from '../../engine/requiredReturn.js'
 import { getRiskFreeRate, refreshRiskFreeRate } from '../../api/riskFreeClient.js'
 import { getEquityRiskPremium, refreshEquityRiskPremium } from '../../api/erpClient.js'
 import { getAiKey } from '../../utils/aiKey.js'
-import { OTHER, sectionsFor, sectionLabel, sectionChecks, placementNote, learnedEntries, builtinEntries, onRepoChange, getRepoVersion, metricsTable } from '../../engine/sections.js'
+import { OTHER, sectionsFor, sectionLabel, sectionChecks, learnedEntries, builtinEntries, onRepoChange, getRepoVersion, metricsTable } from '../../engine/sections.js'
 import { saveRepoEntries, deleteRepoEntry } from '../../utils/db.js'
 import { aiPlaceUnplaced } from '../../api/lineAiClient.js'
 import Modal from '../Modal.jsx'
@@ -394,7 +394,6 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   )
 
   // ── Filing lines under their sections ──
-  const sectionOptions = sectionsFor(table)
   const onLineDrop = section => key => moveLine(key, section)
   const labelCount = lineFields.reduce((acc, f) => ({ ...acc, [f.normalizedLabel]: (acc[f.normalizedLabel] || 0) + 1 }), {})
   const renderLine = f => (
@@ -406,14 +405,13 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
       focused={focusField === f.key}
       consumers={consumersOf(data, f.key)} table={table}
       onDropAssignment={payload => handleDropAssignment(payload, f.key, f.label)}
-      dragLine={f.key} onDropLine={onLineDrop(f.section ?? null)}
-      lineControl={<LineMenu f={f} options={sectionOptions} onMove={moveLine}
-        onRemove={() => { if (window.confirm(`Remove "${f.label}" and all its values? This can't be undone.`)) removeCustomField(f.key) }} />}
+      dragLine={f.key} onDropLine={onLineDrop(f.section ?? null)} dropSection={f.section ?? null}
+      onTouchDropLine={moveLine}
     />
   )
   // Heading band that opens a section block, like a printed statement.
   const sectionHeader = (field, label) => (
-    <GroupRow colSpan={years.length + 1} onDropLine={onLineDrop(field)}>
+    <GroupRow colSpan={years.length + 1} onDropLine={onLineDrop(field)} section={field}>
       <span className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">{label}</span>
     </GroupRow>
   )
@@ -429,7 +427,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
     )
   }
   const groupHeader = (section, title, extra, collapsed, onToggle) => (
-    <GroupRow colSpan={years.length + 1} onDropLine={onLineDrop(section)}>
+    <GroupRow colSpan={years.length + 1} onDropLine={onLineDrop(section)} section={section}>
       <button type="button" onClick={onToggle} className="text-slate-300 font-medium">
         {onToggle ? (collapsed ? '▸ ' : '▾ ') : ''}{title}
       </button>
@@ -533,7 +531,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
                     focused={focusField === field}
                     consumers={consumersOf(data, field)} table={table}
                     onDropAssignment={payload => handleDropAssignment(payload, field, METRICS[field]?.label || field)}
-                    onDropLine={onLineDrop(field)} fromLines={history.some(r => r?.[field]?.status === 'fromLines')}
+                    onDropLine={onLineDrop(field)} dropSection={field} fromLines={history.some(r => r?.[field]?.status === 'fromLines')}
                   />
                   <EditableRow label={`${METRICS[field]?.label || field} (Normalized)`} field={`${field}${NORM_SUFFIX}`} years={years}
                     cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
@@ -573,7 +571,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
               {showOther && otherLines.map(renderLine)}
               {unplacedLines.length > 0 && groupHeader(null, `Unplaced (${unplacedLines.length})`, (
                 <span className="ml-2 inline-flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] text-slate-500">drag a line onto its item, use its ⋯ menu, or</span>
+                  <span className="text-[11px] text-slate-500">drag a line onto its item (on a phone: press and hold, then drag), or</span>
                   <button type="button" onClick={runAi} disabled={aiState?.busy}
                     className="rounded bg-navy-700 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-navy-600 disabled:opacity-50">
                     {aiState?.busy ? 'Asking AI…' : `🤖 Place ${unplacedLines.length} with AI`}
@@ -646,7 +644,8 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   )
 }
 
-function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEditingKey, commitCell, cellKey, onRemove, assignmentNote, onNavigate, muted, focused, div, reportedValueFor, consumers, table, onDropAssignment, indent, lineControl, dragLine, onDropLine, fromLines, bold }) {
+function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEditingKey, commitCell, cellKey, onRemove, assignmentNote, onNavigate, muted, focused, div, reportedValueFor, consumers, table, onDropAssignment, indent, dragLine, onDropLine, dropSection, onTouchDropLine, fromLines, bold }) {
+  const touchRef = useTouchLineDrag(dragLine, onTouchDropLine)
   const [showPaste, setShowPaste] = useState(false)
   const [pasteText, setPasteText] = useState('')
   const [pasteWarning, setPasteWarning] = useState('')
@@ -715,6 +714,7 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
     <>
     <tr
       className={'border-b border-navy-800/50' + (focused ? ' bg-accent/10' : '') + (dragOver ? ' bg-accent/20' : '')}
+      data-line-drop={onDropLine ? (dropSection ?? '') : undefined}
       onDragOver={(onDropAssignment || onDropLine) ? e => { e.preventDefault(); setDragOver(true) } : undefined}
       onDragLeave={(onDropAssignment || onDropLine) ? () => setDragOver(false) : undefined}
       onDrop={(onDropAssignment || onDropLine) ? e => {
@@ -729,8 +729,10 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
       } : undefined}
     >
       <td className={'py-1 sticky left-0 pr-2 min-w-[11rem] ' + (indent ? 'pl-5 max-w-[16rem] cursor-grab ' : '') + (focused ? 'bg-accent/10' : dragOver ? 'bg-accent/20' : 'bg-navy-900') + ' ' + (muted ? 'text-slate-500 italic' : indent ? 'text-slate-400' : bold ? 'text-slate-100 font-semibold' : 'text-slate-300')}
+        ref={dragLine ? touchRef : undefined}
+        style={dragLine ? { WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' } : undefined}
         draggable={!!dragLine}
-        title={dragLine ? 'Drag onto another item to move this line' : undefined}
+        title={dragLine ? 'Drag onto another item to move this line (on a phone: press and hold, then drag)' : undefined}
         onDragStart={dragLine ? e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('application/x-line', dragLine) } : undefined}>
         {label}
         {fromLines && (
@@ -748,7 +750,6 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
         {onRemove && (
           <button onClick={onRemove} title="Remove this row" className="ml-1 text-slate-600 hover:text-bear">✕</button>
         )}
-        {lineControl}
         {hasConsumers && (
           <button onClick={() => setShowConsumers(s => !s)}
             title="Which formulas read this row — drag one onto another row to reassign it"
@@ -1509,52 +1510,104 @@ function GrowthMethodRow({ data, formula, methodKey, label, setGrowthMethodWindo
   )
 }
 
-// A filing line's ⋯ menu — the phone-friendly twin of dragging. Opens on click
-// only. "Use repository" hands a line moved by the user back to the shared placement.
-function LineMenu({ f, options, onMove, onRemove }) {
-  const [open, setOpen] = useState(false)
-  const note = placementNote(f)
-  const value = f.section == null ? '' : f.section
-  return (
-    <>
-      <button type="button" onClick={() => setOpen(o => !o)} title="Move or remove this line"
-        className="ml-1 px-1 text-slate-600 hover:text-accent">⋯</button>
-      {open && (
-        <div className="mt-1 mb-0.5 flex flex-wrap items-center gap-1.5 text-[10px] font-normal not-italic">
-          <span className="text-slate-500">Counts toward</span>
-          <select value={value}
-            onChange={e => {
-              const v = e.target.value
-              if (v === '__reset') onMove(f.key, null, { reset: true })
-              else onMove(f.key, v === '' ? null : v)
-              setOpen(false)
-            }}
-            className="max-w-[9rem] bg-navy-800 border border-navy-700 rounded px-1 py-0 text-[10px] text-slate-300">
-            <option value="">Unplaced</option>
-            {options.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
-            <option value={OTHER}>Not used in calculations</option>
-            {f.placedBy === 'user' && <option value="__reset">↺ Use repository</option>}
-          </select>
-          {f.section && f.section !== OTHER && (
-            <button type="button" onClick={() => onMove(f.key, f.section, { role: f.role === 'total' ? 'part' : 'total' })}
-              title="A part is added with the other lines; the whole is the item's full figure under another name"
-              className="rounded border border-navy-700 px-1 text-slate-400 hover:text-accent">
-              {f.role === 'total' ? 'Is the whole item — make it a part' : 'Is one part — make it the whole item'}
-            </button>
-          )}
-          <button type="button" onClick={onRemove} className="text-slate-500 hover:text-bear">Remove line</button>
-          {note && <span className="w-full text-slate-600">{note}</span>}
-        </div>
-      )}
-    </>
-  )
+// Touch dragging for filing lines — phones don't fire the desktop drag events.
+// Press and hold (so a plain swipe still scrolls), then drag onto any row or
+// group marked data-line-drop; the list scrolls when the finger nears an edge.
+function useTouchLineDrag(lineKey, onDrop) {
+  const ref = useRef(null)
+  const dropRef = useRef(onDrop)
+  dropRef.current = onDrop
+  useEffect(() => {
+    const el = ref.current
+    if (!el || !lineKey) return
+    let timer = null, active = false, ghost = null, target = null, scroller = null, pt = null, raf = null
+    const findScroller = node => {
+      for (let n = node.parentElement; n; n = n.parentElement) {
+        const oy = getComputedStyle(n).overflowY
+        if ((oy === 'auto' || oy === 'scroll') && n.scrollHeight > n.clientHeight) return n
+      }
+      return null
+    }
+    const mark = t => {
+      if (t === target) return
+      target?.classList.remove('bg-accent/20')
+      target = t
+      target?.classList.add('bg-accent/20')
+    }
+    const autoScroll = () => {
+      if (!active || !scroller || !pt) return
+      const r = scroller.getBoundingClientRect()
+      if (pt.y < r.top + 60) scroller.scrollTop -= 12
+      else if (pt.y > r.bottom - 60) scroller.scrollTop += 12
+      raf = requestAnimationFrame(autoScroll)
+    }
+    const end = () => {
+      clearTimeout(timer); cancelAnimationFrame(raf)
+      ghost?.remove(); ghost = null
+      el.style.opacity = ''
+      mark(null)
+      active = false
+    }
+    const onStart = e => {
+      if (e.touches.length !== 1) return
+      const t = e.touches[0]
+      pt = { x: t.clientX, y: t.clientY }
+      timer = setTimeout(() => {
+        active = true
+        scroller = findScroller(el)
+        navigator.vibrate?.(15)
+        el.style.opacity = '0.4'
+        ghost = document.createElement('div')
+        ghost.textContent = el.textContent.trim().slice(0, 40)
+        ghost.style.cssText = 'position:fixed;z-index:9999;pointer-events:none;padding:4px 8px;border-radius:6px;background:#1e293b;color:#e2e8f0;font-size:12px;border:1px solid #38bdf8;box-shadow:0 4px 12px rgba(0,0,0,.5)'
+        document.body.appendChild(ghost)
+        ghost.style.left = `${pt.x + 12}px`; ghost.style.top = `${pt.y - 28}px`
+        raf = requestAnimationFrame(autoScroll)
+      }, 350)
+    }
+    const onMove = e => {
+      const t = e.touches[0]
+      if (!active) {
+        if (pt && Math.hypot(t.clientX - pt.x, t.clientY - pt.y) > 10) clearTimeout(timer)
+        return
+      }
+      e.preventDefault()
+      pt = { x: t.clientX, y: t.clientY }
+      ghost.style.left = `${pt.x + 12}px`; ghost.style.top = `${pt.y - 28}px`
+      const hit = document.elementFromPoint(pt.x, pt.y)?.closest('[data-line-drop]')
+      mark(hit && !hit.contains(el) ? hit : null)
+    }
+    const onEnd = () => {
+      if (active && target) {
+        const s = target.getAttribute('data-line-drop')
+        dropRef.current?.(lineKey, s === '' ? null : s)
+      }
+      end()
+    }
+    el.addEventListener('touchstart', onStart, { passive: true })
+    el.addEventListener('touchmove', onMove, { passive: false })
+    el.addEventListener('touchend', onEnd)
+    el.addEventListener('touchcancel', end)
+    const noMenu = e => e.preventDefault()
+    el.addEventListener('contextmenu', noMenu)
+    return () => {
+      end()
+      el.removeEventListener('touchstart', onStart)
+      el.removeEventListener('touchmove', onMove)
+      el.removeEventListener('touchend', onEnd)
+      el.removeEventListener('touchcancel', end)
+      el.removeEventListener('contextmenu', noMenu)
+    }
+  }, [lineKey])
+  return ref
 }
 
 // A group heading (Unplaced, Not used in calculations) that lines can be dropped on.
-function GroupRow({ colSpan, onDropLine, children }) {
+function GroupRow({ colSpan, onDropLine, section, children }) {
   const [over, setOver] = useState(false)
   return (
     <tr className={'border-b border-navy-700 ' + (over ? 'bg-accent/20' : 'bg-navy-800/40')}
+      data-line-drop={section ?? ''}
       onDragOver={e => { e.preventDefault(); setOver(true) }}
       onDragLeave={() => setOver(false)}
       onDrop={e => {
