@@ -21,7 +21,7 @@
 // choice over an unverified production import. KEEP IN SYNC WITH
 // src/engine/businessProfileEnums.js IF EITHER CHANGES.
 
-import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail } from './_lib.js'
+import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor } from './_lib.js'
 
 const DEFAULT_MODEL = 'gemini-2.5-flash'
 const MIN_SUMMARY_WORDS = 40   // below this, fall back to grounded search instead of classifying thin/absent text
@@ -90,8 +90,7 @@ export default async function handler(req, res) {
       : userText }] }],
     generationConfig: {
       temperature: 0,
-      maxOutputTokens: 1024,
-      thinkingConfig: { thinkingBudget: 0 },
+      ...thinkingConfigFor(MODEL, 1024),
       // responseMimeType is dropped in the grounded path — Gemini does not
       // support structured-output mode together with tools (grounding), see
       // api/erp.js's identical note; the grounded response is parsed as

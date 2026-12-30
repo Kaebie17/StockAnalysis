@@ -25,7 +25,7 @@
 //      outside it is a model error, not a market event.
 //   2. Failure returns the LAST GOOD value with its date, never a default.
 
-import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail } from './_lib.js'
+import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor } from './_lib.js'
 
 const DEFAULT_MODEL = 'gemini-2.5-flash'
 
@@ -92,8 +92,7 @@ export default async function handler(req, res) {
           tools: [{ google_search: {} }],
           generationConfig: {
             temperature: 0,
-            maxOutputTokens: 512,
-            thinkingConfig: { thinkingBudget: 0 },
+            ...thinkingConfigFor(MODEL, 512),
             // responseMimeType: 'application/json' removed — the Gemini API
             // does not support structured-output mode together with tools
             // (grounding), it's silently ignored rather than erroring. See

@@ -6,7 +6,7 @@
 // Returns { text: null } on any failure so the client falls back to the
 // built-in boilerplate.
 
-import { checkOrigin, rateLimit, geminiErrorDetail } from './_lib.js'
+import { checkOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor } from './_lib.js'
 
 const DEFAULT_MODEL = 'gemini-2.5-flash'   // current stable; fallback if not provided by client
 
@@ -70,7 +70,7 @@ export default async function handler(req, res) {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: SYSTEM }] },
         contents: [{ role: 'user', parts: [{ text: JSON.stringify(summary) }] }],
-        generationConfig: { temperature: 0.4, maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 0 } },
+        generationConfig: { temperature: 0.4, ...thinkingConfigFor(MODEL, 1024) },
       }),
     })
     const data = await r.json()
@@ -78,7 +78,7 @@ export default async function handler(req, res) {
       // Log the full body server-side; return only the status. A Gemini error
       // body can echo the prompt back, so it shouldn't reach the client either.
       console.warn('[analyze] gemini error', r.status, geminiErrorDetail(data, r.status))
-      res.status(200).json({ text: null, error: `gemini ${r.status}` })
+      res.status(200).json({ text: null, error: `gemini ${r.status}`, detail: data?.error?.message || null })
       return
     }
     const cand = data?.candidates?.[0]

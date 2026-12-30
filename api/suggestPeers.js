@@ -29,7 +29,7 @@
 // getting a real, small-cap Indian ticker symbol right matters more here
 // than in a single-company classification.
 
-import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail } from './_lib.js'
+import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor } from './_lib.js'
 
 const DEFAULT_MODEL = 'gemini-2.5-flash'
 const MAX_PEERS = 20
@@ -83,7 +83,7 @@ export default async function handler(req, res) {
           systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
           contents: [{ role: 'user', parts: [{ text: `Find peer companies for:\n${userText}` }] }],
           tools: [{ google_search: {} }],
-          generationConfig: { temperature: 0.2, maxOutputTokens: 4096, thinkingConfig: { thinkingBudget: 0 } },
+          generationConfig: { temperature: 0.2, ...thinkingConfigFor(MODEL, 4096) },
           // responseMimeType omitted — incompatible with tools (grounding),
           // same as api/erp.js and api/classifyBusiness.js's grounded path.
         }),

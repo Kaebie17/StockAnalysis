@@ -103,4 +103,14 @@ function geminiErrorDetail(data, status) {
   return parts.join(' | ')
 }
 
-module.exports = { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, ALLOWED_ORIGINS }
+// thinkingBudget: 0 (thinking off) is a 2.5-family setting; newer models can
+// reject it with a 400, so it's only sent where it's known to work. Elsewhere
+// the model thinks by default and those tokens count against maxOutputTokens,
+// so the ceiling is raised to keep the answer from being clipped.
+function thinkingConfigFor(model, maxOutputTokens) {
+  return /gemini-2\.5/.test(String(model))
+    ? { maxOutputTokens, thinkingConfig: { thinkingBudget: 0 } }
+    : { maxOutputTokens: Math.max(maxOutputTokens, 4096) }
+}
+
+module.exports = { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor, ALLOWED_ORIGINS }

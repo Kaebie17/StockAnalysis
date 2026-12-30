@@ -16,7 +16,7 @@
 //      stale-but-real rate is better than an invented one, and the client shows
 //      how old it is.
 
-import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail } from './_lib.js'
+import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor } from './_lib.js'
 
 const DEFAULT_MODEL = 'gemini-2.5-flash'
 
@@ -98,8 +98,7 @@ export default async function handler(req, res) {
             // closed and the response arrived truncated at `{"rate":`. Thinking
             // is disabled outright — this is a lookup, not a problem to reason
             // about — and the ceiling raised so the answer can't be clipped.
-            maxOutputTokens: 512,
-            thinkingConfig: { thinkingBudget: 0 },
+            ...thinkingConfigFor(MODEL, 512),
             // responseMimeType: 'application/json' is NOT compatible with
             // tools in the Gemini API (the two are mutually exclusive) — a
             // grounded call ignores this field silently rather than erroring,

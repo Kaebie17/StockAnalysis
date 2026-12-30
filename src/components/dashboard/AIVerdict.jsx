@@ -103,7 +103,9 @@ export default function AIVerdict() {
         setAiVerdict(ticker, fp, d.text)   // persist latest-per-ticker
       } else {
         setFailed(true)
-        setErrMsg(friendlyAiError(d?.error, d?.raw))
+        // Google's own reason when the server passes it on — guessing from the
+        // status alone called every 400 an invalid key.
+        setErrMsg(d?.detail ? `Gemini error (${d.error}): ${d.detail}` : friendlyAiError(d?.error, d?.raw))
       }
     } catch (e) {
       setFailed(true); setErrMsg(friendlyAiError(String(e?.message || e)))
