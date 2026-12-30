@@ -409,12 +409,6 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
       onTouchDropLine={moveLine}
     />
   )
-  // Heading band that opens a section block, like a printed statement.
-  const sectionHeader = (field, label) => (
-    <GroupRow colSpan={years.length + 1} onDropLine={onLineDrop(field)} section={field}>
-      <span className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">{label}</span>
-    </GroupRow>
-  )
   const renderChecks = section => {
     const list = checks[section]
     if (!list?.length) return null
@@ -520,8 +514,6 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
             <tbody>
               {shownTrackedKeys.map(field => (
                 <React.Fragment key={field}>
-                  {linesBySection[field]?.length > 0 && sectionHeader(field, METRICS[field]?.label || field)}
-                  {(linesBySection[field] || []).map(renderLine)}
                   <EditableRow label={METRICS[field]?.label || field} field={field} years={years}
                     bold={linesBySection[field]?.length > 0}
                     cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
@@ -533,6 +525,8 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
                     onDropAssignment={payload => handleDropAssignment(payload, field, METRICS[field]?.label || field)}
                     onDropLine={onLineDrop(field)} dropSection={field} fromLines={history.some(r => r?.[field]?.status === 'fromLines')}
                   />
+                  {renderChecks(field)}
+                  {(linesBySection[field] || []).map(renderLine)}
                   <EditableRow label={`${METRICS[field]?.label || field} (Normalized)`} field={`${field}${NORM_SUFFIX}`} years={years}
                     cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
                     commitCell={commitCell} cellKey={cellKey} muted
@@ -540,7 +534,6 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
                     div={div} reportedValueFor={y => committedFor(y, field)}
                   />
                   {(computedRowsByAnchor[field] || []).map(renderComputedRow)}
-                  {renderChecks(field)}
                 </React.Fragment>
               ))}
               {customFields.map(f => (
@@ -713,7 +706,7 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
   return (
     <>
     <tr
-      className={'border-b border-navy-800/50' + (focused ? ' bg-accent/10' : '') + (dragOver ? ' bg-accent/20' : '')}
+      className={'border-b border-navy-800/50' + (focused ? ' bg-accent/10' : '') + (dragOver ? ' bg-accent/20' : bold ? ' bg-navy-800' : '')}
       data-line-drop={onDropLine ? (dropSection ?? '') : undefined}
       onDragOver={(onDropAssignment || onDropLine) ? e => { e.preventDefault(); setDragOver(true) } : undefined}
       onDragLeave={(onDropAssignment || onDropLine) ? () => setDragOver(false) : undefined}
@@ -728,7 +721,7 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
         if (payload) onDropAssignment(payload)
       } : undefined}
     >
-      <td className={'py-1 sticky left-0 pr-2 min-w-[11rem] ' + (indent ? 'pl-5 max-w-[16rem] cursor-grab ' : '') + (focused ? 'bg-accent/10' : dragOver ? 'bg-accent/20' : 'bg-navy-900') + ' ' + (muted ? 'text-slate-500 italic' : indent ? 'text-slate-400' : bold ? 'text-slate-100 font-semibold' : 'text-slate-300')}
+      <td className={'py-1 sticky left-0 pr-2 min-w-[11rem] ' + (indent ? 'pl-5 max-w-[16rem] cursor-grab ' : '') + (focused ? 'bg-accent/10' : dragOver ? 'bg-accent/20' : bold ? 'bg-navy-800' : 'bg-navy-900') + ' ' + (muted ? 'text-slate-500 italic' : indent ? 'text-slate-400' : bold ? 'text-slate-100 font-semibold' : 'text-slate-300')}
         ref={dragLine ? touchRef : undefined}
         style={dragLine ? { WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' } : undefined}
         draggable={!!dragLine}
@@ -736,7 +729,7 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
         onDragStart={dragLine ? e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('application/x-line', dragLine) } : undefined}>
         {label}
         {fromLines && (
-          <span className="ml-1 text-[10px] text-neutral" title="Years with no reported figure are the sum of the lines above">Σ</span>
+          <span className="ml-1 text-[10px] text-neutral" title="Years with no reported figure are the sum of the lines below">Σ</span>
         )}
         {!indent && (
           <button onClick={() => { setShowPaste(s => !s); setPasteWarning('') }}
