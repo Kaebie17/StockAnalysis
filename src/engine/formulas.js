@@ -119,6 +119,9 @@ const STANDARD_FORMULA_ROWS = {
       { field: 'tradeReceivables', sign: 1 }, { field: 'inventories', sign: 1 },
       { field: 'tradePayables', sign: -1 }, { field: 'advanceFromCustomers', sign: -1 },
     ],
+    // Without payables, receivables + inventory alone overstates NWC by
+    // everything owed to suppliers — decline instead (see computeCustomRowValue).
+    requires: ['tradePayables'],
   },
   capitalEmployed: {
     key: 'capitalEmployed', label: 'Capital Employed', table: 'balance', mode: 'sum',
@@ -874,7 +877,12 @@ function computeCustomRowValue(data, field, row, basis) {
     }
     return sum * (field.scale ?? 1)
   }
-  // 'sum' (default)
+  // 'sum' (default). A row's required terms come from the standard definition,
+  // not `field` — a ticker's stored copy predates the flag. Declining here is
+  // handled downstream: FCFF ('weighted') declines with it, and the forecast/
+  // DCF treat a missing NWC as no working-capital change.
+  const required = STANDARD_FORMULA_ROWS[field.key]?.requires
+  if (required?.some(f => resolvedValue(row, f, basis) == null)) return null
   return sumTerms(data, field.table, termsFor(data, field.key, 'terms'), row, basis)
 }
 
