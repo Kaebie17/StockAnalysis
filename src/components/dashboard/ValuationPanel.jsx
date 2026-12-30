@@ -411,7 +411,7 @@ function EstimateExplainer({ state }) {
                       ) : (
                         <>
                           <Step n="1" title={metric.nowLabel}>
-                            <span className="text-slate-300">{cur}{metric.fmt(metric.now)}</span> of {metric.nowNoun}.
+                            <span className="text-slate-300">{cur}{metric.fmt(metric.now)}{isEv ? ` ${unit}` : ''}</span> of {metric.nowNoun}.
                           </Step>
                           <Step n="2" title={metric.forwardLabel}>
                             Growing at <span className="text-accent">{est.growthPct}%</span> ({est.growthLabel}) →{' '}
@@ -446,7 +446,7 @@ function EstimateExplainer({ state }) {
                     {isEv ? (
                       <div className="bg-navy-900/60 rounded px-3 py-2 space-y-1 font-mono text-[11px]">
                         <div className="text-slate-500">
-                          {metric.nowNoun} × multiple = enterprise value, less net debt ({cur}{big(est.forwardNetDebt)} {unit}), ÷ {n(est.shares)} {unit} shares:
+                          {metric.nowNoun} × multiple = enterprise value, less net debt ({cur}{big(est.forwardNetDebt)} {unit}), ÷ {n(est.shares)} shares:
                         </div>
                         <div>({cur}{big(metric.forward)} {unit} × {est.multiples.low}× − {cur}{big(est.forwardNetDebt)} {unit}) ÷ shares = <span className="text-white">{cur}{n(est.target.low)}</span></div>
                         <div>({cur}{big(metric.forward)} {unit} × {est.multiples.base}× − {cur}{big(est.forwardNetDebt)} {unit}) ÷ shares = <span className="text-white">{cur}{n(est.target.base)}</span> <span className="text-slate-500">← middle</span></div>
