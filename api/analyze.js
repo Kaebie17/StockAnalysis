@@ -40,8 +40,55 @@ Be even-handed: present the bull and bear sides of any genuine disagreement with
 
 Return only the verdict text, 4-6 sentences. No buy/sell/hold advice, no recommendations, no questions, and no caveats about needing more data.`
 
+// Filing line → section placement (src/engine/sections.js), on the user's click.
+// Lives in this function rather than its own file to stay within Vercel's
+// function limit. Gets only the unplaced lines, each with its neighbours.
+const PLACE_SYSTEM = `You place lines from a company's financial statements into a fixed list of sections. Each line comes with the line printed above and below it, the heading it sits under, and its latest figures. Use those to tell apart lines with generic names (e.g. "Others" under trade payables vs under other expenses).
+
+For each line return:
+- "section": one key from the sections list, or "other" if the line is real but belongs to none of them, or "unsure" if you cannot tell.
+- "role": "part" if it is one component of the section, "total" if it is the whole section under another name (e.g. "Sundry creditors" for Trade Payables).
+- "sign": 1 if it adds to the section, -1 if it reduces it (e.g. an allowance for doubtful debts under trade receivables).
+- "reason": one short sentence.
+
+Only use section keys given. Do not force a line into a section; prefer "other" or "unsure". Reply with ONLY a JSON array: [{"id": ..., "section": ..., "role": ..., "sign": ..., "reason": ...}].`
+
+async function placeLines(req, res, key, MODEL) {
+  const { lines, sections, statement } = req.body?.payload || {}
+  if (!Array.isArray(lines) || !lines.length || !Array.isArray(sections)) { res.status(200).json({ placements: null, error: 'missing_input' }); return }
+  try {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: PLACE_SYSTEM }] },
+        contents: [{ role: 'user', parts: [{ text: JSON.stringify({ statement, sections, lines }) }] }],
+        generationConfig: { temperature: 0, responseMimeType: 'application/json', ...thinkingConfigFor(MODEL, 2048) },
+      }),
+    })
+    const data = await r.json()
+    if (!r.ok) {
+      console.warn('[placeLines] gemini error', r.status, geminiErrorDetail(data, r.status))
+      res.status(200).json({ placements: null, error: `gemini ${r.status}`, detail: data?.error?.message || null }); return
+    }
+    const text = (data?.candidates?.[0]?.content?.parts || []).map(p => p?.text || '').join('').trim()
+    let placements = null
+    try { placements = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, '')) } catch { /* below */ }
+    if (!Array.isArray(placements)) { res.status(200).json({ placements: null, error: 'bad_reply', detail: text.slice(0, 200) }); return }
+    res.status(200).json({ placements })
+  } catch (e) {
+    res.status(200).json({ placements: null, error: String(e?.message || e) })
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') { res.status(405).json({ text: null }); return }
+  if (req.body?.task === 'placeLines') {
+    if (!checkOrigin(req, res)) return
+    if (!rateLimit(req, res, { max: 20, windowMs: 60_000, keyPrefix: 'placeLines' })) return
+    if (!req.body?.userKey) { res.status(200).json({ placements: null, error: 'no_key' }); return }
+    return placeLines(req, res, req.body.userKey, req.body?.model || DEFAULT_MODEL)
+  }
   // BYOK, strictly — no server-owned key fallback. Never logged.
   const key = req.body?.userKey
   const summary = req.body?.summary

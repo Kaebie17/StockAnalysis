@@ -31,8 +31,14 @@ const ALIASES = {
   quarterly: screenerAliases('income'),
 }
 
-function normalizeLabel(l) {
-  return l.toLowerCase().replace(/[^a-z0-9]/g, '')
+// Filings number their lines — "(i) Borrowings", "a) Trade payables", "1. Revenue",
+// "Less: Depreciation" — so the enumerator is dropped before matching.
+export function normalizeLabel(l) {
+  const s = String(l || '').toLowerCase().trim()
+    .replace(/\(?\s*(?:refer\s+)?notes?\s*(?:no\.?)?\s*\d[\d.,&\sand]*\)?\s*$/, '')
+    .replace(/^(?:\(?(?:[ivx]{1,4}|[a-h]|\d{1,2})\)|(?:[ivx]{1,4}|[a-h]|\d{1,2})\.\s|[-–•*]\s*)\s*/, '')
+    .replace(/^(?:less|add)\s*:\s*/, '')
+  return s.replace(/[^a-z0-9]/g, '')
 }
 
 function parseNum(s) {
@@ -205,7 +211,7 @@ export function parsePastedTable(text, tableType, opts = {}) {
   // old one compared every value against Yahoo, which made the weaker source the
   // judge of the stronger one, and failed on Yahoo's own holes.
   if (headerIdx !== -1) {
-    shape = checkShape(tableType, years, colMonths, lines.slice(headerIdx + 1))
+    shape = checkShape(tableType, years, colMonths, lines.slice(headerIdx + 1), opts.parts)
     if (!shape.ok) {
       return { years: [], rows: [], warnings: shape.warnings, matchedCount: 0, shape, rejected: true, unmatched: [] }
     }
@@ -237,6 +243,11 @@ export function parsePastedTable(text, tableType, opts = {}) {
   // (see below) only ever compared candidates for the SAME row; it had no
   // defence against a second, weaker row for the same field arriving later.
   const exactMatchFields = new Set()
+  // A label printed more than once with different figures — Ind AS prints
+  // "Borrowings" under both non-current and current liabilities — is two parts
+  // of that item, not the item itself; the second would overwrite the first.
+  // Identical repeats (Screener's two "Total" rows) still count as the item.
+  const valuesByLabel = {}
   for (let i = 0; i < lines.length; i++) {
     if (i === headerIdx) continue
     const cells = splitRow(lines[i])
@@ -245,17 +256,38 @@ export function parsePastedTable(text, tableType, opts = {}) {
     for (const [field, aliases] of Object.entries(aliasMap)) {
       if (aliases.includes(norm)) exactMatchFields.add(field)
     }
+    if (cells.slice(1).some(v => parseNum(v) != null)) (valuesByLabel[norm] ||= new Set()).add(cells.slice(1).join('|'))
   }
+  const repeated = new Set(Object.entries(valuesByLabel).filter(([, s]) => s.size > 1).map(([n]) => n))
+  // Labels the section repository knows as a PART of an item ("Depreciation on
+  // property, plant and equipment") — never taken as the item by a prefix match.
+  const parts = opts.parts || new Set()
+  // Every row in order, for the section placement (src/engine/sections.js).
+  const lineList = []
 
   for (let i = 0; i < lines.length; i++) {
     if (i === headerIdx) continue
     const cells = splitRow(lines[i])
-    if (cells.length < 2) continue
+    if (cells.length < 2 && !String(cells[0] || '').trim()) continue
 
     const rawLabel = cells[0]
     const norm = normalizeLabel(rawLabel)
+    const byYear = {}
+    for (let j = 0; j < dataColYears.length; j++) {
+      const year = dataColYears[j]
+      if (!year || year === 'TTM') continue
+      const v = j + 1 < cells.length ? parseNum(cells[j + 1]) : null
+      if (v != null && years.includes(year)) byYear[year] = v
+    }
+    const line = { rawLabel: rawLabel.trim(), normalizedLabel: norm, values: byYear, isPct: /%/.test(rawLabel), matchedField: null, aliasField: null }
+    if (norm) lineList.push(line)
+    if (cells.length < 2) continue
 
     let matchedField = overrides[norm] || null
+    if (!matchedField && parts.has(norm)) {
+      if (Object.keys(byYear).length && !unmatchedByLabel.has(norm)) unmatchedByLabel.set(norm, { rawLabel, normalizedLabel: norm })
+      continue
+    }
     if (!matchedField) {
       // Exact match always wins outright, checked across every field first —
       // otherwise field iteration order decided ties that had nothing to do
@@ -272,13 +304,17 @@ export function parsePastedTable(text, tableType, opts = {}) {
       for (const [field, aliases] of Object.entries(aliasMap)) {
         for (const a of aliases) {
           if (norm === a) { bestField = field; bestAlias = a; break }
-          if (norm.startsWith(a) && a.length > bestAlias.length && !exactMatchFields.has(field)) {
+          if (a.length >= 6 && norm.startsWith(a) && a.length > bestAlias.length && !exactMatchFields.has(field)) {
             bestField = field; bestAlias = a
           }
         }
         if (bestAlias === norm) break
       }
       matchedField = bestField
+    }
+    if (matchedField && repeated.has(norm) && !overrides[norm]) {
+      line.aliasField = matchedField
+      matchedField = null
     }
     if (!matchedField) {
       // Only worth flagging if the row actually carries a number — a stray
@@ -289,6 +325,8 @@ export function parsePastedTable(text, tableType, opts = {}) {
       continue
     }
 
+    line.matchedField = matchedField
+    if (!Object.keys(byYear).length) continue   // a heading that names an item, no figures of its own
     matchedCount++
     // The RAW label is the only place the percent lives — normalizeLabel strips
     // the '%' away, so "Material Cost %" and "Material Cost" look identical
@@ -379,7 +417,7 @@ export function parsePastedTable(text, tableType, opts = {}) {
     const meta = quarterMeta(year)
     return meta ? { ...base, period: year, ...meta } : base
   })
-  return { years, rows, warnings, matchedCount, shape, unmatched: [...unmatchedByLabel.values()] }
+  return { years, rows, warnings, matchedCount, shape, unmatched: [...unmatchedByLabel.values()], lines: lineList }
 }
 
 /**
@@ -401,7 +439,7 @@ export function parsePastedTable(text, tableType, opts = {}) {
  * Nothing numeric is gated any more, because nothing needs to be: an unread row
  * is now a reported gap, not an invented number.
  */
-export function checkShape(tableType, years, colMonths, bodyLines) {
+export function checkShape(tableType, years, colMonths, bodyLines, parts = null) {
   const warnings = []
   const spec = TABLE_SHAPE[tableType]
   if (!spec) return { ok: true, quarterly: false, wrongTable: false, warnings }
@@ -450,6 +488,7 @@ export function checkShape(tableType, years, colMonths, bodyLines) {
   // the signature subset.
   const anyKnownField = Object.values(screenerAliases(tableType)).some(alts =>
     labels.some(lab => lab && alts.some(a => lab === a || lab.startsWith(a))))
+    || labels.some(lab => parts?.has(lab))   // a note of an item's parts alone (Dues to MSME / others)
 
   if (wrongTable) {
     warnings.push(`This looks like the ${TABLE_SHAPE[best].label} table, not ${spec.label}. Paste it into the ${TABLE_SHAPE[best].label} box instead.`)

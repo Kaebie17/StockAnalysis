@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react'
-import { parsePastedTable, tagPastedRows } from '../../utils/pasteParser.js'
+import { tagPastedRows } from '../../utils/pasteParser.js'
+import { readTable, tagLineItems } from '../../engine/sections.js'
 import { readFinancialWorkbook } from '../../utils/workbookImport.js'
 import WorkbookImport from './WorkbookImport.jsx'
 import { expandHints as expandersFor, METRICS } from '../../engine/metrics.js'
 import { parseHoldings } from '../../engine/parseHoldings.js'
 import { useApp } from '../../store/AppContext.jsx'
-import { getAliasOverrides, saveAliasOverride, deleteAliasOverride } from '../../utils/db.js'
-import AliasReconcile from './AliasReconcile.jsx'
+import LineSummary from './LineSummary.jsx'
 import Modal from '../Modal.jsx'
 
 const ALL_METRICS = Object.keys(METRICS)
@@ -76,13 +76,6 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
   // destructive alternative — confirmed before it runs (see handleConfirm).
   const [pasteMode, setPasteMode] = useState('gapFill')
   const overwrite = pasteMode === 'replace'
-  // Screener row-label -> field mappings the user has already confirmed,
-  // keyed by table — full rows (not just the flattened label->field map
-  // parsePastedTable wants), so AliasReconcile can actually display and
-  // revise them rather than only applying them silently.
-  const [overrideRowsByTable, setOverrideRowsByTable] = useState({})
-  const flatOverrides = tableKey =>
-    Object.fromEntries((overrideRowsByTable[tableKey] || []).map(r => [r.normalizedLabel, r.field]))
 
   // Scroll to the table the caller asked for. A data-quality flag names where
   // the answer lives, and dropping the user at the top of a five-table modal
@@ -104,14 +97,6 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
     setXlsxNote(null)
     setWorkbook(null)
     setPasteMode('gapFill')
-    ;(async () => {
-      const next = {}
-      for (const t of TABLES) {
-        if (t.key === 'holdings') continue
-        next[t.key] = await getAliasOverrides(t.key)
-      }
-      setOverrideRowsByTable(next)
-    })()
   }, [open])
 
   if (!open) return null
@@ -128,18 +113,6 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
     } catch (e) {
       setXlsxNote({ ok: false, msg: e?.message || 'Could not read that file.' })
     }
-  }
-  const saveOverride = async (tableKey, u, field) => {
-    await saveAliasOverride({ tableType: tableKey, normalizedLabel: u.normalizedLabel, rawLabel: u.rawLabel, field })
-    setOverrideRowsByTable(prev => ({ ...prev, [tableKey]: [...(prev[tableKey] || []).filter(r => r.normalizedLabel !== u.normalizedLabel),
-      { tableType: tableKey, normalizedLabel: u.normalizedLabel, rawLabel: u.rawLabel, field }] }))
-  }
-  const reviseOverride = async (tableKey, o, field) => {
-    if (field) await saveAliasOverride({ tableType: tableKey, normalizedLabel: o.normalizedLabel, rawLabel: o.rawLabel, field })
-    else await deleteAliasOverride({ tableType: tableKey, normalizedLabel: o.normalizedLabel })
-    setOverrideRowsByTable(prev => ({ ...prev, [tableKey]: field
-      ? (prev[tableKey] || []).map(r => (r.normalizedLabel === o.normalizedLabel ? { ...r, field } : r))
-      : (prev[tableKey] || []).filter(r => r.normalizedLabel !== o.normalizedLabel) }))
   }
   // A data-quality flag names exactly one table where the answer lives — showing
   // the other four alongside it just makes the user hunt for the one that
@@ -182,56 +155,9 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
       const text = pasteText[t.key].trim()
       if (!text) continue
       out[t.key] = t.key === 'holdings' ? parseHoldings(text)
-        : parsePastedTable(text, t.key, { overrides: flatOverrides(t.key) })
+        : readTable(text, t.key)
     }
     setResults(out)
-  }
-
-  // A row's meaning confirmed in the reconciliation prompt: save it (so the
-  // exact same wording never asks again) and re-parse just that table with
-  // the mapping applied. `field === null` means "ignore this row" — not
-  // persisted, since that's a per-paste call rather than a durable fact
-  // about what the label means.
-  const handleMap = async (tableKey, u, field) => {
-    let rowsForTable = overrideRowsByTable[tableKey] || []
-    if (field) {
-      await saveAliasOverride({ tableType: tableKey, normalizedLabel: u.normalizedLabel, rawLabel: u.rawLabel, field })
-      rowsForTable = [...rowsForTable.filter(r => r.normalizedLabel !== u.normalizedLabel),
-                      { tableType: tableKey, normalizedLabel: u.normalizedLabel, rawLabel: u.rawLabel, field }]
-      setOverrideRowsByTable(prev => ({ ...prev, [tableKey]: rowsForTable }))
-    }
-    const text = pasteText[tableKey].trim()
-    if (!text) return
-    const nextForTable = Object.fromEntries(rowsForTable.map(r => [r.normalizedLabel, r.field]))
-    setResults(prev => ({
-      ...prev,
-      [tableKey]: field
-        ? parsePastedTable(text, tableKey, { overrides: nextForTable })
-        : { ...prev[tableKey], unmatched: (prev[tableKey]?.unmatched || []).filter(x => x.normalizedLabel !== u.normalizedLabel) },
-    }))
-  }
-
-  // A previously-confirmed mapping, changed or forgotten. Unlike handleMap
-  // above (a fresh label, never persisted until confirmed), this is always
-  // acting on a record that already exists in aliasOverrides — reassigning
-  // writes the new field over it (same id, saveAliasOverride upserts),
-  // forgetting deletes it outright. Re-parses immediately if there's pasted
-  // text for this table, so a correction is visible without re-pasting.
-  const handleRevise = async (tableKey, override, newField) => {
-    let rowsForTable
-    if (newField) {
-      await saveAliasOverride({ tableType: tableKey, normalizedLabel: override.normalizedLabel, rawLabel: override.rawLabel, field: newField })
-      rowsForTable = (overrideRowsByTable[tableKey] || []).map(r =>
-        r.normalizedLabel === override.normalizedLabel ? { ...r, field: newField } : r)
-    } else {
-      await deleteAliasOverride({ tableType: tableKey, normalizedLabel: override.normalizedLabel })
-      rowsForTable = (overrideRowsByTable[tableKey] || []).filter(r => r.normalizedLabel !== override.normalizedLabel)
-    }
-    setOverrideRowsByTable(prev => ({ ...prev, [tableKey]: rowsForTable }))
-    const text = pasteText[tableKey].trim()
-    if (!text) return
-    const nextForTable = Object.fromEntries(rowsForTable.map(r => [r.normalizedLabel, r.field]))
-    setResults(prev => (prev ? { ...prev, [tableKey]: parsePastedTable(text, tableKey, { overrides: nextForTable }) } : prev))
   }
 
   const handleConfirm = () => {
@@ -257,8 +183,9 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
     // quarterlyHistory automatically, with zero reducer changes needed.
     for (const [tableType, result] of Object.entries(results)) {
       if (tableType === 'holdings') continue
-      if (result.matchedCount > 0) {
-        onApplyAll(tableType, tagPastedRows(result.rows, tableType, { scale: pasteScale(currency, ticker) }), { overwrite })
+      if (result.matchedCount > 0 || result.lineItems?.length) {
+        const scale = pasteScale(currency, ticker)
+        onApplyAll(tableType, tagPastedRows(result.rows, tableType, { scale }), { overwrite, lines: tagLineItems(result.lineItems, scale) })
       }
     }
     // Shareholding → store (promoter holding, Block-5 gate input)
@@ -284,7 +211,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
 
   const anyPasted = Object.values(pasteText).some(t => t.trim().length > 0)
   const finMatched = results
-    ? Object.entries(results).filter(([k]) => k !== 'holdings').reduce((s, [, r]) => s + (r.matchedCount || 0), 0)
+    ? Object.entries(results).filter(([k]) => k !== 'holdings').reduce((s, [, r]) => s + (r.matchedCount || 0) + (r.lineItems?.length || 0), 0)
     : 0
   const holdingsOk = results?.holdings?.ok
   const totalOk = finMatched + (holdingsOk ? 1 : 0)
@@ -318,12 +245,10 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
     >
         {!applied && workbook ? (
           <WorkbookImport workbook={workbook} isInr={pasteScale(currency, ticker) === 1e7}
-            overridesFor={flatOverrides} savedOverridesFor={k => overrideRowsByTable[k] || []}
-            onSaveOverride={saveOverride} onReviseOverride={reviseOverride}
             existingVal={existingVal} existingIsPasted={existingIsPasted}
             onCancel={() => setWorkbook(null)}
             onApply={(items, replace) => {
-              for (const it of items) onApplyAll(it.type, it.rows, { overwrite: replace })
+              for (const it of items) onApplyAll(it.type, it.rows, { overwrite: replace, lines: it.lines })
               setWorkbook(null); setApplied(true)
             }} />
         ) : !applied ? (
@@ -378,18 +303,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
                       </p>
                     ))}
                   </div>
-                  {/* Saved mappings for this table are shown here, always —
-                      not gated on this paste currently having unmatched rows
-                      — since "revise a wrong mapping" has to be reachable
-                      whether or not you're mid-paste. Unmatched rows from a
-                      completed parse show in the same block once there are
-                      any (AliasReconcile renders each section independently). */}
-                  {t.key !== 'holdings' && (
-                    <AliasReconcile tableType={t.key} unmatched={results?.[t.key]?.unmatched || []}
-                      onMap={(u, field) => handleMap(t.key, u, field)}
-                      savedOverrides={overrideRowsByTable[t.key] || []}
-                      onRevise={(o, field) => handleRevise(t.key, o, field)} />
-                  )}
+                  {t.key !== 'holdings' && <LineSummary lineItems={results?.[t.key]?.lineItems} />}
                   {/* Font stays at xs: a 16px monospace blob shows barely half
                       the columns, which defeats the point of eyeballing the
                       paste before confirming. Mobile will zoom on focus as a
@@ -528,7 +442,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
 }
 
 function parsedOk(r, key) {
-  return key === 'holdings' ? r.ok : r.matchedCount > 0
+  return key === 'holdings' ? r.ok : (r.matchedCount > 0 || r.lineItems?.length > 0)
 }
 function parsedNote(r, key) {
   if (key === 'holdings') return r.ok ? '✓ promoter holding parsed' : '✗ ' + r.note
@@ -539,6 +453,7 @@ function parsedNote(r, key) {
     const fys = [...new Set(r.rows.map(x => x.fiscalYear).filter(Boolean))]
     return `✓ ${r.rows.length} quarters${fys.length ? ` (${fys.join(', ')})` : ''}`
   }
-  return r.matchedCount > 0 ? `✓ ${r.matchedCount} fields parsed` : '✗ nothing recognized'
+  const lines = r.lineItems?.length ? ` + ${r.lineItems.length} filing line${r.lineItems.length > 1 ? 's' : ''}` : ''
+  return (r.matchedCount > 0 || lines) ? `✓ ${r.matchedCount} fields parsed${lines}` : '✗ nothing recognized'
 }
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useSyncExternalStore } from 'react'
 import { useApp } from '../../store/AppContext.jsx'
 import { METRICS, TABLE_SHAPE } from '../../engine/metrics.js'
 import { SKIP_SCALE, parseRestatementRows } from '../../utils/pasteParser.js'
@@ -9,6 +9,9 @@ import { marketOf } from '../../engine/requiredReturn.js'
 import { getRiskFreeRate, refreshRiskFreeRate } from '../../api/riskFreeClient.js'
 import { getEquityRiskPremium, refreshEquityRiskPremium } from '../../api/erpClient.js'
 import { getAiKey } from '../../utils/aiKey.js'
+import { OTHER, sectionsFor, sectionLabel, sectionChecks, placementNote, learnedEntries, builtinEntries, onRepoChange, getRepoVersion, metricsTable } from '../../engine/sections.js'
+import { saveRepoEntries, deleteRepoEntry } from '../../utils/db.js'
+import { aiPlaceUnplaced } from '../../api/lineAiClient.js'
 import Modal from '../Modal.jsx'
 
 /**
@@ -51,6 +54,7 @@ const TABLES = [
   { key: 'balance',   label: 'Balance',    icon: '⚖️' },
   { key: 'cashflow',  label: 'Cash Flow',  icon: '💵' },
   { key: 'formulas',  label: 'Formulas',   icon: '🧮' },
+  { key: 'repo',      label: 'Repository', icon: '📚' },
 ]
 
 // metrics.js has no separate field dictionary for 'quarterly' — it's the
@@ -100,7 +104,8 @@ function assignmentSummary(data, field) {
 }
 
 export default function HistoryTableModal({ open, onClose, initialFocus }) {
-  const { state, editHistoryCells, addCustomField, removeCustomField, mergeCustomFields, setGrowthMethodWindow, moveFieldAssignment } = useApp()
+  const { state, editHistoryCells, addCustomField, removeCustomField, mergeCustomFields, setGrowthMethodWindow, moveFieldAssignment, moveLine } = useApp()
+  useSyncExternalStore(onRepoChange, getRepoVersion)   // re-render when the repository changes
   const data = state?.data
   const currency = data?.currency
   const div  = currency === 'INR' ? 1e7 : 1e6
@@ -116,6 +121,8 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   // Formulas tab open with that field's own assignment editor already open,
   // instead of just landing on an undifferentiated list.
   const [focusField, setFocusField] = useState(null)
+  const [showOther, setShowOther] = useState(false)
+  const [aiState, setAiState] = useState(null)        // { busy } | { note } after "Place with AI"
   // The last output value the user actually saw for each formula, per
   // basis: { [formulaKey]: { reported, normalized } } — session-only
   // (plain component state, never persisted to data/storage), and
@@ -151,7 +158,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   const tabHoverTimer = useRef(null)
   const clearTabHover = () => { if (tabHoverTimer.current) { clearTimeout(tabHoverTimer.current); tabHoverTimer.current = null } }
   const onTabDragEnter = (key) => {
-    if (key === table || key === 'formulas' || pendingCount > 0) return
+    if (key === table || key === 'formulas' || key === 'repo' || pendingCount > 0) return
     clearTabHover()
     tabHoverTimer.current = setTimeout(() => { setTable(key); tabHoverTimer.current = null }, 600)
   }
@@ -208,7 +215,14 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   // row (the tracked one, via shownTrackedKeys below) instead of twice —
   // the Formulas tab still shows their equation regardless, since it reads
   // straight off data.customFields, not this filtered view.
-  const customFields = (data.customFields || []).filter(f => f.table === table && !METRICS[f.key])
+  const tableCustom = (data.customFields || []).filter(f => f.table === table && !METRICS[f.key])
+  // Filing lines (src/engine/sections.js) render under their section; the rest
+  // of the custom rows (your own rows, formulas) keep their place at the end.
+  const lineFields = tableCustom.filter(f => f.line)
+  const customFields = tableCustom.filter(f => !f.line)
+  const linesBySection = {}
+  for (const f of lineFields) (linesBySection[f.section ?? '__unplaced'] ||= []).push(f)
+  const checks = table === 'formulas' || table === 'repo' ? {} : sectionChecks(data, table)
 
   const trackedKeys = Object.keys(METRICS).filter(k => METRICS[k].table === metricsTableFor(table))
   const signatureKeys = TABLE_SHAPE[table]?.signature || []
@@ -217,13 +231,14 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   // to click and start filling them in; every other tracked field only
   // appears once it actually has something in it, so an all-blank ticker
   // doesn't render sixty empty rows nobody asked for.
-  const shownTrackedKeys = trackedKeys.filter(k => signatureKeys.includes(k) || populatedKeys.includes(k))
+  const shownTrackedKeys = trackedKeys.filter(k => signatureKeys.includes(k) || populatedKeys.includes(k) || linesBySection[k]?.length)
   // Merge candidates for this statement — reported/tracked rows with data,
   // same as custom rows: there's no reason merge should be custom-only, a
   // reported field's values live the exact same way (row[key].value) and
   // MERGE_CUSTOM_FIELDS already sums/strips by key generically either way.
   const mergeCandidates = [
     ...shownTrackedKeys.map(k => ({ key: k, label: METRICS[k]?.label || k, table })),
+    ...lineFields.map(f => ({ key: f.key, label: `${f.label} (${sectionLabel(f.section)})`, table: f.table })),
     ...customFields.map(f => ({ key: f.key, label: f.label, table: f.table })),
   ]
 
@@ -375,6 +390,53 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
     </tr>
   )
 
+  // ── Filing lines under their sections ──
+  const sectionOptions = sectionsFor(table)
+  const onLineDrop = section => key => moveLine(key, section)
+  const labelCount = lineFields.reduce((acc, f) => ({ ...acc, [f.normalizedLabel]: (acc[f.normalizedLabel] || 0) + 1 }), {})
+  const renderLine = f => (
+    <EditableRow key={f.key} field={f.key} years={years} indent
+      label={labelCount[f.normalizedLabel] > 1 && f.context?.heading ? `${f.label} · ${f.context.heading}` : f.label}
+      cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
+      commitCell={commitCell} cellKey={cellKey}
+      onRemove={() => { if (window.confirm(`Remove "${f.label}" and all its values? This can't be undone.`)) removeCustomField(f.key) }}
+      assignmentNote={assignmentSummary(data, f.key)}
+      onNavigate={() => goToFormulas(f.key)}
+      focused={focusField === f.key}
+      consumers={consumersOf(data, f.key)} table={table}
+      onDropAssignment={payload => handleDropAssignment(payload, f.key, f.label)}
+      dragLine={f.key} onDropLine={onLineDrop(f.section ?? null)}
+      lineControl={<LineControl f={f} options={sectionOptions} onMove={moveLine} />}
+    />
+  )
+  const renderChecks = section => {
+    const list = checks[section]
+    if (!list?.length) return null
+    return (
+      <tr className="border-b border-navy-800/50">
+        <td colSpan={years.length + 1} className="py-1 pl-4 text-[11px] text-neutral">
+          ⚠ {list.slice(0, 3).map(c => c.message).join(' · ')}{list.length > 3 ? ` · +${list.length - 3} more` : ''}
+        </td>
+      </tr>
+    )
+  }
+  const groupHeader = (section, title, extra, collapsed, onToggle) => (
+    <GroupRow colSpan={years.length + 1} onDropLine={onLineDrop(section)}>
+      <button type="button" onClick={onToggle} className="text-slate-300 font-medium">
+        {onToggle ? (collapsed ? '▸ ' : '▾ ') : ''}{title}
+      </button>
+      {extra}
+    </GroupRow>
+  )
+  const reviewCount = learnedEntries().filter(e => e.status === 'auto').length
+  const unplacedLines = linesBySection.__unplaced || []
+  const otherLines = linesBySection[OTHER] || []
+  const runAi = async () => {
+    setAiState({ busy: true })
+    const r = await aiPlaceUnplaced({ data, table, ticker: data?.ticker || state?.ticker, userKey: getAiKey() })
+    setAiState({ note: r.error ? `AI: ${r.error}` : `AI placed ${r.placed} line${r.placed === 1 ? '' : 's'}${r.unsure ? `, ${r.unsure} it couldn't tell — still unplaced` : ''}. They're in the Repository tab for review.` })
+  }
+
   return (
     <Modal
       open={open}
@@ -402,13 +464,13 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
       <div className="flex gap-2">
         {TABLES.map(t => (
           <button key={t.key}
-            onClick={() => { if (pendingCount > 0 && !window.confirm('Switching statements discards unsaved edits on this one. Continue?')) return; setTable(t.key); setPending({}); setEditingKey(null); if (t.key !== 'formulas') setFocusField(null) }}
+            onClick={() => { if (pendingCount > 0 && !window.confirm('Switching statements discards unsaved edits on this one. Continue?')) return; setTable(t.key); setPending({}); setEditingKey(null); setAiState(null); if (t.key !== 'formulas') setFocusField(null) }}
             onDragEnter={() => onTabDragEnter(t.key)}
             onDragOver={e => e.preventDefault()}
             onDragLeave={clearTabHover}
             onDrop={clearTabHover}
             className={'flex-1 py-1.5 rounded-lg text-xs border ' + (table === t.key ? 'border-accent bg-navy-800 text-white' : 'border-navy-700 text-slate-400')}>
-            {t.icon} {t.label}
+            {t.icon} {t.label}{t.key === 'repo' && reviewCount > 0 ? <span className="ml-1 text-accent">({reviewCount})</span> : null}
           </button>
         ))}
       </div>
@@ -424,7 +486,9 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
         </div>
       )}
 
-      {table === 'formulas' ? (
+      {table === 'repo' ? (
+        <RepoTab ticker={data?.ticker || state?.ticker} data={data} moveLine={moveLine} />
+      ) : table === 'formulas' ? (
         <FormulasTab data={data} div={div} focusField={focusField}
           setGrowthMethodWindow={setGrowthMethodWindow}
           lastSeenOutputs={lastSeenOutputs} setLastSeenOutputs={setLastSeenOutputs} />
@@ -452,6 +516,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
                     focused={focusField === field}
                     consumers={consumersOf(data, field)} table={table}
                     onDropAssignment={payload => handleDropAssignment(payload, field, METRICS[field]?.label || field)}
+                    onDropLine={onLineDrop(field)} fromLines={history.some(r => r?.[field]?.status === 'fromLines')}
                   />
                   <EditableRow label={`${METRICS[field]?.label || field} (Normalized)`} field={`${field}${NORM_SUFFIX}`} years={years}
                     cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
@@ -460,8 +525,25 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
                     div={div} reportedValueFor={y => committedFor(y, field)}
                   />
                   {(computedRowsByAnchor[field] || []).map(renderComputedRow)}
+                  {renderChecks(field)}
+                  {(linesBySection[field] || []).map(renderLine)}
                 </React.Fragment>
               ))}
+              {otherLines.length > 0 && groupHeader(OTHER, `Not used in calculations (${otherLines.length})`, null, !showOther, () => setShowOther(v => !v))}
+              {showOther && otherLines.map(renderLine)}
+              {unplacedLines.length > 0 && groupHeader(null, `Unplaced (${unplacedLines.length})`, (
+                <span className="ml-2 inline-flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] text-slate-500">drag a line onto its item, pick one from its menu, or</span>
+                  <button type="button" onClick={runAi} disabled={aiState?.busy}
+                    className="rounded bg-navy-700 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-navy-600 disabled:opacity-50">
+                    {aiState?.busy ? 'Asking AI…' : `🤖 Place ${unplacedLines.length} with AI`}
+                  </button>
+                </span>
+              ))}
+              {aiState?.note && (
+                <tr><td colSpan={years.length + 1} className="py-1 pl-4 text-[11px] text-slate-400">{aiState.note}</td></tr>
+              )}
+              {unplacedLines.map(renderLine)}
               {customFields.map(f => (
                 <React.Fragment key={f.key}>
                   <EditableRow label={f.label} field={f.key} years={years}
@@ -545,7 +627,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   )
 }
 
-function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEditingKey, commitCell, cellKey, onRemove, assignmentNote, onNavigate, muted, focused, div, reportedValueFor, consumers, table, onDropAssignment }) {
+function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEditingKey, commitCell, cellKey, onRemove, assignmentNote, onNavigate, muted, focused, div, reportedValueFor, consumers, table, onDropAssignment, indent, lineControl, dragLine, onDropLine, fromLines }) {
   const [showPaste, setShowPaste] = useState(false)
   const [pasteText, setPasteText] = useState('')
   const [pasteWarning, setPasteWarning] = useState('')
@@ -614,17 +696,27 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
     <>
     <tr
       className={'border-b border-navy-800/50' + (focused ? ' bg-accent/10' : '') + (dragOver ? ' bg-accent/20' : '')}
-      onDragOver={onDropAssignment ? e => { e.preventDefault(); setDragOver(true) } : undefined}
-      onDragLeave={onDropAssignment ? () => setDragOver(false) : undefined}
-      onDrop={onDropAssignment ? e => {
+      onDragOver={(onDropAssignment || onDropLine) ? e => { e.preventDefault(); setDragOver(true) } : undefined}
+      onDragLeave={(onDropAssignment || onDropLine) ? () => setDragOver(false) : undefined}
+      onDrop={(onDropAssignment || onDropLine) ? e => {
         e.preventDefault(); setDragOver(false)
+        // A filing line dropped here moves into this row's section.
+        const lineKey = e.dataTransfer.getData('application/x-line')
+        if (lineKey) { if (onDropLine && lineKey !== field) onDropLine(lineKey); return }
+        if (!onDropAssignment) return
         let payload = null
         try { payload = JSON.parse(e.dataTransfer.getData('application/json')) } catch { /* not one of our chips */ }
         if (payload) onDropAssignment(payload)
       } : undefined}
     >
-      <td className={'py-1 sticky left-0 pr-2 min-w-[11rem] ' + (focused ? 'bg-accent/10' : dragOver ? 'bg-accent/20' : 'bg-navy-900') + ' ' + (muted ? 'text-slate-500 italic' : 'text-slate-300')}>
+      <td className={'py-1 sticky left-0 pr-2 min-w-[11rem] ' + (indent ? 'pl-3 max-w-[16rem] ' : '') + (focused ? 'bg-accent/10' : dragOver ? 'bg-accent/20' : 'bg-navy-900') + ' ' + (muted ? 'text-slate-500 italic' : indent ? 'text-slate-400' : 'text-slate-300')}
+        draggable={!!dragLine}
+        onDragStart={dragLine ? e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('application/x-line', dragLine) } : undefined}>
+        {indent && <span className="text-slate-600 cursor-grab" title="Drag onto another item to move this line">↳ </span>}
         {label}
+        {fromLines && (
+          <span className="ml-1 text-[10px] text-neutral" title="Years with no reported figure are built from the lines below">Σ</span>
+        )}
         <button onClick={() => { setShowPaste(s => !s); setPasteWarning('') }}
           title="Bulk-fill this row from a paste" className="ml-1 text-slate-600 hover:text-accent">📋</button>
         {onNavigate && (
@@ -635,6 +727,7 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
         {onRemove && (
           <button onClick={onRemove} title="Remove this row" className="ml-1 text-slate-600 hover:text-bear">✕</button>
         )}
+        {lineControl && <div className="mt-0.5">{lineControl}</div>}
         {hasConsumers && (
           <button onClick={() => setShowConsumers(s => !s)}
             title="Which formulas read this row — drag one onto another row to reassign it"
@@ -1392,5 +1485,152 @@ function GrowthMethodRow({ data, formula, methodKey, label, setGrowthMethodWindo
         {value.toFixed(1)}%
       </span>
     </fieldset>
+  )
+}
+
+// A filing line's section, chosen by hand — the phone-friendly twin of dragging.
+// "Use repository" hands a line moved by the user back to the shared placement.
+function LineControl({ f, options, onMove }) {
+  const note = placementNote(f)
+  const value = f.section == null ? '' : f.section
+  return (
+    <span className="flex flex-wrap items-center gap-1 text-[10px] not-italic">
+      <select value={value}
+        onChange={e => {
+          const v = e.target.value
+          if (v === '__reset') onMove(f.key, null, { reset: true })
+          else onMove(f.key, v === '' ? null : v)
+        }}
+        className="max-w-[9rem] bg-navy-800 border border-navy-700 rounded px-1 py-0 text-[10px] text-slate-300">
+        <option value="">Unplaced</option>
+        {options.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
+        <option value={OTHER}>Not used in calculations</option>
+        {f.placedBy === 'user' && <option value="__reset">↺ Use repository</option>}
+      </select>
+      {f.section && f.section !== OTHER && (
+        <button type="button" onClick={() => onMove(f.key, f.section, { role: f.role === 'total' ? 'part' : 'total' })}
+          title={f.role === 'total' ? 'This line is the whole item under another name — click to make it one part' : 'This line is one part of the item — click if it is the whole item under another name'}
+          className="rounded border border-navy-700 px-1 text-slate-500 hover:text-accent">
+          {f.role === 'total' ? '= whole' : '+ part'}{(f.sign ?? 1) < 0 ? ' (−)' : ''}
+        </button>
+      )}
+      {note && <span className="text-slate-600">{note}</span>}
+    </span>
+  )
+}
+
+// A group heading (Unplaced, Not used in calculations) that lines can be dropped on.
+function GroupRow({ colSpan, onDropLine, children }) {
+  const [over, setOver] = useState(false)
+  return (
+    <tr className={'border-b border-navy-700 ' + (over ? 'bg-accent/20' : 'bg-navy-800/40')}
+      onDragOver={e => { e.preventDefault(); setOver(true) }}
+      onDragLeave={() => setOver(false)}
+      onDrop={e => {
+        e.preventDefault(); setOver(false)
+        const key = e.dataTransfer.getData('application/x-line')
+        if (key) onDropLine(key)
+      }}>
+      <td colSpan={colSpan} className="py-1.5 px-1 text-xs">{children}</td>
+    </tr>
+  )
+}
+
+/**
+ * The section repository: which section each filing line goes to, for every
+ * company. AI placements arrive here as "not yet accepted" with the reason it
+ * gave — each one already applies to every company with that line (the
+ * figures-changed notice says so on each), and is kept, moved or removed here.
+ * Built-in entries are fixed; a single company can still be overridden by
+ * moving its line in the data table.
+ */
+function RepoTab({ ticker, data, moveLine }) {
+  const [showBuiltin, setShowBuiltin] = useState(false)
+  const learned = learnedEntries().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+  const review = learned.filter(e => e.status === 'auto')
+  const accepted = learned.filter(e => e.status !== 'auto')
+  const builtin = builtinEntries()
+  const tableName = { income: 'P&L', balance: 'Balance Sheet', cashflow: 'Cash Flow' }
+
+  const accept = e => saveRepoEntries([{ ...e, status: 'accepted' }])
+  const move = (e, section) => saveRepoEntries([{ ...e, section, origin: 'user', status: 'accepted' }])
+  const remove = e => {
+    if (window.confirm(`Remove "${e.rawLabel}" from the repository? Every company with this line will show it as Unplaced again.`)) deleteRepoEntry(e.id)
+  }
+  // Keep this placement for the company it came from only.
+  const onlyHere = e => {
+    const line = (data?.customFields || []).find(f => f.line && metricsTable(f.table) === e.table && f.normalizedLabel === e.normalizedLabel)
+    if (line) moveLine(line.key, e.section)
+    deleteRepoEntry(e.id)
+  }
+  const sectionPick = (e, onPick) => (
+    <select value="" onChange={ev => ev.target.value && onPick(ev.target.value)}
+      className="bg-navy-800 border border-navy-700 rounded px-1 py-0.5 text-[11px] text-slate-300 max-w-[10rem]">
+      <option value="">Move to…</option>
+      {sectionsFor(e.table).map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
+      <option value={OTHER}>Not used in calculations</option>
+    </select>
+  )
+
+  return (
+    <div className="space-y-3 text-xs">
+      <p className="text-slate-500">
+        Where each filing line goes, for every company. A change here reaches each company the next time it's opened, and is flagged there.
+      </p>
+
+      {review.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="text-slate-300 font-medium">For review ({review.length})</div>
+          {review.map(e => (
+            <div key={e.id} className="rounded-lg border border-accent/40 bg-accent/5 px-3 py-2 space-y-1">
+              <p className="text-slate-200">
+                New item added to <strong>{sectionLabel(e.section)}</strong> by AI{e.fromTicker ? <> — {e.fromTicker}</> : null}:
+                {' '}"{e.rawLabel}"{e.role === 'total' ? ' (the whole item, under another name)' : (e.sign ?? 1) < 0 ? ' (reduces it)' : ''}
+                <span className="text-slate-500"> · {tableName[e.table]}</span>
+              </p>
+              {e.reason && <p className="text-slate-500">{e.reason}</p>}
+              <p className="text-slate-500">It now applies to every company with this line.</p>
+              <div className="flex flex-wrap gap-2 items-center">
+                <button onClick={() => accept(e)} className="rounded bg-navy-700 px-2 py-0.5 text-slate-200 hover:bg-navy-600">Accept for all companies</button>
+                {e.fromTicker && e.fromTicker === ticker && (
+                  <button onClick={() => onlyHere(e)} className="rounded bg-navy-700 px-2 py-0.5 text-slate-200 hover:bg-navy-600">Keep for {ticker} only</button>
+                )}
+                {sectionPick(e, sec => move(e, sec))}
+                <button onClick={() => remove(e)} className="text-slate-500 hover:text-bear">Remove</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="space-y-1">
+        <div className="text-slate-300 font-medium">Added since the built-in list ({accepted.length})</div>
+        {accepted.length === 0 && <p className="text-slate-600">None yet.</p>}
+        {accepted.map(e => (
+          <div key={e.id} className="flex flex-wrap items-center gap-2 border-b border-navy-800/60 py-1">
+            <span className="flex-1 min-w-[8rem] truncate text-slate-300" title={e.rawLabel}>{e.rawLabel}</span>
+            <span className="text-slate-500">{tableName[e.table]} · {e.role === 'total' ? '= ' : ''}{sectionLabel(e.section)}{e.origin === 'ai' ? ' · AI' : ''}</span>
+            {sectionPick(e, sec => move(e, sec))}
+            <button onClick={() => remove(e)} className="text-slate-500 hover:text-bear">Remove</button>
+          </div>
+        ))}
+      </div>
+
+      <div className="space-y-1">
+        <button onClick={() => setShowBuiltin(v => !v)} className="text-slate-300 font-medium">
+          {showBuiltin ? '▾' : '▸'} Built-in ({builtin.length}) — fixed
+        </button>
+        {showBuiltin && ['income', 'balance', 'cashflow'].map(t => (
+          <div key={t} className="space-y-0.5">
+            <div className="text-slate-400 mt-1">{tableName[t]}</div>
+            {Object.entries(builtin.filter(e => e.table === t).reduce((acc, e) => ({ ...acc, [e.section]: [...(acc[e.section] || []), e] }), {})).map(([sec, list]) => (
+              <p key={sec} className="text-slate-500">
+                <span className="text-slate-400">{sectionLabel(sec)}:</span> {list.map(e => `${e.rawLabel}${e.sign < 0 ? ' (−)' : ''}`).join(', ')}
+              </p>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
   )
 }

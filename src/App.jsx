@@ -11,6 +11,7 @@ import TechnicalsPanel from './components/dashboard/TechnicalsPanel.jsx'
 import MarketExpectationPanel from './components/dashboard/MarketExpectationPanel.jsx'
 import EmptyState from './components/dashboard/EmptyState.jsx'
 import DataGapBanner from './components/dashboard/DataGapBanner.jsx'
+import ChangeNotice from './components/dashboard/ChangeNotice.jsx'
 import GapFillModal from './components/dashboard/GapFillModal.jsx'
 import AddHistoryModal from './components/dashboard/AddHistoryModal.jsx'
 import PeerSelectModal from './components/dashboard/PeerSelectModal.jsx'
@@ -98,6 +99,7 @@ function Dashboard() {
         {!showDashboard
           ? <EmptyState />
           : <>
+              <ChangeNotice />
               <SummaryStrip onExpand={handleExpand} expanded={expanded} onAddHistory={() => setAddHistoryOpen(true)} detail={
                 <div className="space-y-4">
                   <BetaWindowPicker />

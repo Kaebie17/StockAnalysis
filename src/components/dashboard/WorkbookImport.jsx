@@ -1,8 +1,9 @@
 import React, { useState } from 'react'
-import { parsePastedTable, tagPastedRows, SKIP_SCALE } from '../../utils/pasteParser.js'
+import { tagPastedRows, SKIP_SCALE } from '../../utils/pasteParser.js'
+import { readTable, tagLineItems } from '../../engine/sections.js'
 import { tableToText, UNITS, TYPES } from '../../utils/workbookImport.js'
 import { METRICS } from '../../engine/metrics.js'
-import AliasReconcile from './AliasReconcile.jsx'
+import LineSummary from './LineSummary.jsx'
 
 // Row keys that say which period a row is, not a figure.
 const PERIOD_KEYS = new Set(['year', 'period', 'quarterIndex', 'fiscalYear', 'fiscalYearFull', 'assumedIndianFY'])
@@ -16,14 +17,12 @@ const CHECK_FIELD = { income: 'revenue', balance: 'totalAssets', cashflow: 'oper
  * figures are a power of ten away from what the app already has.
  */
 export default function WorkbookImport({
-  workbook, isInr, overridesFor, savedOverridesFor, onSaveOverride, onReviseOverride,
-  existingVal, existingIsPasted, onApply, onCancel,
+  workbook, isInr, existingVal, existingIsPasted, onApply, onCancel,
 }) {
   const { tables } = workbook
   const [page, setPage] = useState(0)                 // tables.length = review page
   const [settings, setSettings] = useState(() =>
     Object.fromEntries(tables.map(t => [t.id, { type: t.type, unit: t.unit || 'crore' }])))
-  const [ignored, setIgnored] = useState({})          // table id -> Set of normalized labels
   const [mode, setMode] = useState('gapFill')
 
   const display = isInr ? { value: 1e7, label: '₹ Cr' } : { value: 1e6, label: 'million' }
@@ -32,9 +31,7 @@ export default function WorkbookImport({
   const parsed = Object.fromEntries(tables.map(t => {
     const { type, unit } = settings[t.id]
     if (type === 'skip') return [t.id, null]
-    const r = parsePastedTable(t.fixedText || tableToText(t), type, { overrides: overridesFor(type) })
-    const skip = ignored[t.id] || new Set()
-    const unmatched = (r.unmatched || []).filter(u => !skip.has(u.normalizedLabel))
+    const r = readTable(t.fixedText || tableToText(t), type)
     const scale = UNITS[unit]?.value ?? 1
     // Median ratio of this sheet's figure to the app's own, over overlapping periods.
     const f = CHECK_FIELD[type]
@@ -43,10 +40,10 @@ export default function WorkbookImport({
       return row[f] != null && ex ? Math.abs((row[f] * scale) / ex) : null
     }).filter(x => x > 0).sort((a, b) => a - b) : []
     const ratio = ratios.length ? ratios[Math.floor(ratios.length / 2)] : null
-    return [t.id, { ...r, unmatched, scale, ratio }]
+    return [t.id, { ...r, scale, ratio }]
   }))
 
-  const included = tables.filter(t => settings[t.id].type !== 'skip' && parsed[t.id]?.matchedCount > 0)
+  const included = tables.filter(t => settings[t.id].type !== 'skip' && (parsed[t.id]?.matchedCount > 0 || parsed[t.id]?.lineItems?.length > 0))
   const dupes = Object.entries(included.reduce((acc, t) => ({ ...acc, [settings[t.id].type]: (acc[settings[t.id].type] || 0) + 1 }), {}))
     .filter(([, n]) => n > 1).map(([type]) => TYPES[type])
 
@@ -57,6 +54,7 @@ export default function WorkbookImport({
     onApply(included.map(t => ({
       type: settings[t.id].type,
       rows: tagPastedRows(parsed[t.id].rows, settings[t.id].type, { scale: parsed[t.id].scale }),
+      lines: tagLineItems(parsed[t.id].lineItems, parsed[t.id].scale),
     })), mode === 'replace')
   }
 
@@ -102,7 +100,7 @@ export default function WorkbookImport({
         <div className="space-y-1.5">
           {tables.map((t, i) => {
             const s = settings[t.id], r = parsed[t.id]
-            const on = s.type !== 'skip' && r?.matchedCount > 0
+            const on = s.type !== 'skip' && (r?.matchedCount > 0 || r?.lineItems?.length > 0)
             return (
               <button key={t.id} onClick={() => setPage(i)}
                 className="w-full text-left rounded-lg bg-navy-800/40 hover:bg-navy-800 px-3 py-2 text-xs flex items-center gap-2">
@@ -111,7 +109,7 @@ export default function WorkbookImport({
                   {t.sheet}{t.title ? ` · ${t.title}` : ''}{t.basis ? ` · ${t.basis}` : ''}
                 </span>
                 <span className="text-slate-400 shrink-0">
-                  {on ? `${TYPES[s.type]} · ${r.matchedCount} rows · ${UNITS[s.unit].label}` : "not imported"}
+                  {on ? `${TYPES[s.type]} · ${r.matchedCount} items + ${r.lineItems?.length || 0} lines · ${UNITS[s.unit].label}` : "not imported"}
                 </span>
               </button>
             )
@@ -193,18 +191,12 @@ export default function WorkbookImport({
       )}
       {r?.warnings?.length > 0 && <p className="text-[11px] text-neutral">{r.warnings.join(' ')}</p>}
 
-      {r && (
-        <AliasReconcile tableType={s.type} unmatched={r.unmatched}
-          onMap={(u, field) => field
-            ? onSaveOverride(s.type, u, field)
-            : setIgnored(prev => ({ ...prev, [t.id]: new Set([...(prev[t.id] || []), u.normalizedLabel]) }))}
-          savedOverrides={savedOverridesFor(s.type)} onRevise={(o, field) => onReviseOverride(s.type, o, field)} />
-      )}
+      {r && s.type !== 'skip' && <LineSummary lineItems={r.lineItems} />}
 
       {s.type === 'skip' ? (
         <p className="text-xs text-slate-500">Not imported. {t.rows ? `${t.rows.length} rows in this table.` : ''}</p>
       ) : !fields.length ? (
-        <p className="text-xs text-neutral">No rows in this table match a field the app uses{r?.unmatched?.length ? ' — map them above, or set it to "Don\'t import"' : ''}.</p>
+        <p className="text-xs text-neutral">No rows in this table are one of the app's items{r?.lineItems?.length ? ' — its lines are listed above and are kept as their own rows' : ''}.</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-max min-w-full text-xs">

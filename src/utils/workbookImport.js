@@ -146,9 +146,12 @@ function tablesInSheet(sheet) {
       if (!lbl && isText(r[0])) lbl = String(r[0]).trim()
       if (!lbl && values.every(v => v == null)) { if (++blanks >= 3 && body.length) break; continue }
       blanks = 0
-      if (lbl && values.some(v => v != null)) body.push({ label: lbl, values })
+      // Label-only rows are headings ("Trade payables" over its MSME / others
+      // lines) — kept so the section placement can see what a line sits under.
+      if (lbl) body.push({ label: lbl, values })
     }
-    if (body.length < 2) return
+    while (body.length && body[body.length - 1].values.every(v => v == null)) body.pop()
+    if (body.filter(b => b.values.some(v => v != null)).length < 2) return
 
     // Title / units / basis: text on the few rows above the header, the header's own label cell, then the sheet name.
     const near = [...rows.slice(Math.max(0, h.i - 6), h.i + 1).flat(), sheet.name].filter(isText)

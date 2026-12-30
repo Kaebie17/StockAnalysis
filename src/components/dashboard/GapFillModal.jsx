@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { findMissingBaseMetrics, TABLE_INFO , expandHintsForTable } from '../../engine/dataGaps.js'
-import { parsePastedTable, tagPastedRows } from '../../utils/pasteParser.js'
+import { tagPastedRows } from '../../utils/pasteParser.js'
+import { readTable, tagLineItems } from '../../engine/sections.js'
 import { useApp } from '../../store/AppContext.jsx'
-import { getAliasOverrides, saveAliasOverride, deleteAliasOverride } from '../../utils/db.js'
-import AliasReconcile from './AliasReconcile.jsx'
+import LineSummary from './LineSummary.jsx'
 import Modal from '../Modal.jsx'
 
 const STEP_ICON = { income: '📊', balance: '⚖️', cashflow: '💵' }
@@ -34,13 +34,6 @@ export default function GapFillModal({ open, onClose, ratioResult, ticker, onApp
   const [preview, setPreview]     = useState(null)
   const [completed, setCompleted] = useState({})
   const [finished, setFinished]   = useState(false)
-  // Screener row-label -> field mappings already confirmed, for whichever
-  // table is the current step — full rows (not just the flattened
-  // label->field map parsePastedTable wants), so AliasReconcile can
-  // actually display and revise them rather than only applying them
-  // silently.
-  const [overrideRows, setOverrideRows] = useState([])
-  const flatOverrides = Object.fromEntries(overrideRows.map(r => [r.normalizedLabel, r.field]))
   // Same choice as AddHistoryModal, previously missing here entirely — this
   // wizard's own steps are only ever driven by what's MISSING, but a paste
   // made to fill one gap can easily be the whole table, which also touches
@@ -67,16 +60,6 @@ export default function GapFillModal({ open, onClose, ratioResult, ticker, onApp
     setPasteMode('gapFill')
   }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Reload confirmed mappings whenever the active step's table changes, so a
-  // mapping confirmed earlier (this session or a previous one) is already
-  // applied silently rather than re-prompted.
-  useEffect(() => {
-    if (!open) return
-    const t = plan.tables[stepIdx]
-    if (!t) { setOverrideRows([]); return }
-    (async () => setOverrideRows(await getAliasOverrides(t)))()
-  }, [open, stepIdx, plan.tables])
-
   // Live view of what is still missing — used only to relabel a step, never to
   // resize the wizard.
   // `data` matters: capex and cogs live on the history rows, not on ratioResult.
@@ -100,43 +83,7 @@ export default function GapFillModal({ open, onClose, ratioResult, ticker, onApp
   const expandHints   = expandHintsForTable(gaps, currentTable)
 
   const handleParse = () => {
-    setPreview(parsePastedTable(pasteText, currentTable, { overrides: flatOverrides }))
-  }
-
-  // A row's meaning confirmed in the reconciliation prompt: save it (so the
-  // exact same wording never asks again) and re-parse with it applied.
-  // `field === null` means "ignore this row" — not persisted, since that's
-  // a per-paste call rather than a durable fact about what the label means.
-  const handleMap = async (u, field) => {
-    let rows = overrideRows
-    if (field) {
-      await saveAliasOverride({ tableType: currentTable, normalizedLabel: u.normalizedLabel, rawLabel: u.rawLabel, field })
-      rows = [...rows.filter(r => r.normalizedLabel !== u.normalizedLabel),
-              { tableType: currentTable, normalizedLabel: u.normalizedLabel, rawLabel: u.rawLabel, field }]
-      setOverrideRows(rows)
-    }
-    if (!pasteText.trim()) return
-    const next = Object.fromEntries(rows.map(r => [r.normalizedLabel, r.field]))
-    setPreview(prev => field
-      ? parsePastedTable(pasteText, currentTable, { overrides: next })
-      : { ...prev, unmatched: (prev?.unmatched || []).filter(x => x.normalizedLabel !== u.normalizedLabel) })
-  }
-
-  // A previously-confirmed mapping, changed or forgotten — see
-  // AddHistoryModal's handleRevise for the same logic; kept in sync with it.
-  const handleRevise = async (override, newField) => {
-    let rows
-    if (newField) {
-      await saveAliasOverride({ tableType: currentTable, normalizedLabel: override.normalizedLabel, rawLabel: override.rawLabel, field: newField })
-      rows = overrideRows.map(r => r.normalizedLabel === override.normalizedLabel ? { ...r, field: newField } : r)
-    } else {
-      await deleteAliasOverride({ tableType: currentTable, normalizedLabel: override.normalizedLabel })
-      rows = overrideRows.filter(r => r.normalizedLabel !== override.normalizedLabel)
-    }
-    setOverrideRows(rows)
-    if (!pasteText.trim()) return
-    const next = Object.fromEntries(rows.map(r => [r.normalizedLabel, r.field]))
-    setPreview(prev => (prev ? parsePastedTable(pasteText, currentTable, { overrides: next }) : prev))
+    setPreview(readTable(pasteText, currentTable))
   }
 
   const advance = () => {
@@ -153,8 +100,9 @@ export default function GapFillModal({ open, onClose, ratioResult, ticker, onApp
     if (overwrite && !window.confirm(
       `Replace mode will overwrite every matching field in this table with this paste's values — including anything manually corrected earlier. This can't be undone. Continue?`
     )) return
-    const tagged = tagPastedRows(preview.rows, currentTable, { scale: pasteScale(currency, ticker) })
-    onApply(currentTable, tagged, { overwrite })
+    const scale = pasteScale(currency, ticker)
+    const tagged = tagPastedRows(preview.rows, currentTable, { scale })
+    onApply(currentTable, tagged, { overwrite, lines: tagLineItems(preview.lineItems, scale) })
     setCompleted(prev => ({ ...prev, [currentTable]: true }))
     advance()
   }
@@ -241,14 +189,6 @@ export default function GapFillModal({ open, onClose, ratioResult, ticker, onApp
               )}
             </div>
 
-            {/* Saved mappings for this step's table, always shown — not
-                gated on the current paste having unmatched rows, since
-                revising a wrong one has to be reachable before pasting
-                again too. Unmatched rows from a parsed preview show in the
-                same block once there are any. */}
-            <AliasReconcile tableType={currentTable} unmatched={preview?.unmatched || []}
-              onMap={handleMap} savedOverrides={overrideRows} onRevise={handleRevise} />
-
             {/* Step 2: paste */}
             <div className="space-y-2">
               <p className="text-xs text-slate-400">2. Paste it here</p>
@@ -320,6 +260,7 @@ export default function GapFillModal({ open, onClose, ratioResult, ticker, onApp
                     </table>
                   </div>
                 )}
+                <LineSummary lineItems={preview.lineItems} />
                 <p className="text-xs text-slate-500">Values shown as pasted (₹ Crore for Screener). Check against your Screener tab before confirming.</p>
 
                 <div className="rounded-lg bg-navy-800/40 px-3 py-2 space-y-1.5">
@@ -344,7 +285,7 @@ export default function GapFillModal({ open, onClose, ratioResult, ticker, onApp
                   </button>
                   <button
                     onClick={handleConfirmStep}
-                    disabled={preview.matchedCount === 0}
+                    disabled={preview.matchedCount === 0 && !preview.lineItems?.length}
                     className="btn-primary text-sm flex-1 disabled:opacity-40 disabled:cursor-not-allowed">
                     Looks good, add it
                   </button>

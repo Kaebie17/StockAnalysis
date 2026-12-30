@@ -1,3 +1,4 @@
+import { setLearnedRepo } from '../engine/sections.js'
 
 
 /**
@@ -11,7 +12,7 @@
  */
 
 const DB_NAME    = 'stockanalyzr'
-const DB_VERSION = 12
+const DB_VERSION = 13
 const MAX_CACHE_BYTES = 40 * 1024 * 1024  // 40MB for financial cache
 
 let db = null
@@ -123,6 +124,17 @@ function openDB() {
       // underlying business description actually changes.
       if (!d.objectStoreNames.contains('peerSuggestions')) {
         d.createObjectStore('peerSuggestions', { keyPath: 'symbol' })
+      }
+      // Section repository — where a filing line belongs (src/engine/sections.js),
+      // learned since the built-in list: AI results and the user's own entries.
+      // Shared by every company and synced.
+      if (!d.objectStoreNames.contains('lineRepo')) {
+        d.createObjectStore('lineRepo', { keyPath: 'id' })
+      }
+      // Last figures/targets the user acknowledged per ticker, for the
+      // "figures changed since you last looked" notice. Local to the device.
+      if (!d.objectStoreNames.contains('tickerSnapshots')) {
+        d.createObjectStore('tickerSnapshots', { keyPath: 'ticker' })
       }
     }
     req.onsuccess = e => {
@@ -346,30 +358,8 @@ export async function saveResolvedTicker(raw, resolved) {
   try { await txPut('tickerResolutions', { raw: r, resolved, updatedAt: Date.now() }) } catch { /* non-critical */ }
 }
 
-// ── Screener alias overrides (user-confirmed row-label -> field mappings) ─────
-// See the aliasOverrides store comment in openDB() above for why this is
-// global rather than per-ticker.
-export async function saveAliasOverride({ tableType, normalizedLabel, rawLabel, field }) {
-  if (!tableType || !normalizedLabel || !field) return
-  const rec = { id: `${tableType}:${normalizedLabel}`, tableType, normalizedLabel, rawLabel, field, updatedAt: Date.now() }
-  try { await txPut('aliasOverrides', rec) } catch { /* non-critical */ }
-}
-export async function getAliasOverrides(tableType) {
-  try {
-    const rows = await txGetAll('aliasOverrides')
-    return rows.filter(r => r.tableType === tableType)
-  } catch { return [] }
-}
-// A confirmed mapping used to be permanent once saved — no UI ever showed
-// what was stored, let alone let it be changed, so a wrong pick (or a
-// company that later turns out to use the same label for something else)
-// had no fix short of clearing IndexedDB by hand. Same id scheme as
-// saveAliasOverride, so this removes exactly the one record a re-mapping
-// would otherwise have overwritten anyway.
-export async function deleteAliasOverride({ tableType, normalizedLabel }) {
-  if (!tableType || !normalizedLabel) return
-  try { await txDelete('aliasOverrides', `${tableType}:${normalizedLabel}`) } catch { /* non-critical */ }
-}
+// ── Old label mappings (aliasOverrides) — read once by migrateAliasOverrides
+// below and folded into the section repository; nothing writes them any more.
 
 // ── AI verdict cache ─────────────────────────────────────────────────────────
 // Keyed by ticker (latest only). Returns the whole record { ticker, fp, text,
@@ -734,7 +724,7 @@ export async function listEstimates(ticker) {
 // never wipes stores it doesn't mention). fsHandles is skipped (not serializable).
 
 const BACKUP_STORES = ['financials', 'guidance', 'swapStates', 'aiVerdicts', 'profiles',
-                       'positions', 'revisions', 'estimates', 'exitPlans', 'classifications', 'peerRelationships', 'peerSuggestions']
+                       'positions', 'revisions', 'estimates', 'exitPlans', 'classifications', 'peerRelationships', 'peerSuggestions', 'lineRepo']
 
 export async function exportAllData() {
   const stores = {}
@@ -779,6 +769,7 @@ export const SYNC_STORES = {
                                 // that's the whole point of the shared, growing store
   peerRelationships: 'id',
   peerSuggestions: 'symbol',
+  lineRepo: 'id',
 }
 
 export async function exportSyncableRecords() {
@@ -855,6 +846,7 @@ const LOCAL_TS_FIELD = {
   classifications: 'updatedAt',
   peerRelationships: 'updatedAt',
   peerSuggestions: 'updatedAt',
+  lineRepo: 'updatedAt',
 }
 
 export async function putSyncableRecord(store, record, remoteUpdatedAt) {
@@ -872,6 +864,7 @@ export async function putSyncableRecord(store, record, remoteUpdatedAt) {
     if (existing && remoteTs <= localTs) return
   }
   await txPut(store, record)
+  if (store === 'lineRepo') await loadLineRepo()
 }
 
 // A tombstone pull: delete the local record a remote device removed, rather
@@ -880,5 +873,55 @@ export async function putSyncableRecord(store, record, remoteUpdatedAt) {
 export async function deleteSyncableRecord(store, key) {
   if (!SYNC_STORES[store] || key == null) return
   await txDelete(store, key)
+  if (store === 'lineRepo') await loadLineRepo()
+}
+
+// ─── Section repository (src/engine/sections.js) ─────────────────────────────
+// Kept in IndexedDB, mirrored into sections.js so computeAll can read it
+// synchronously. Every change reaches the open ticker via onRepoChange.
+export async function loadLineRepo() {
+  try { setLearnedRepo(await txGetAll('lineRepo')) } catch { /* keep what's loaded */ }
+}
+
+export async function saveRepoEntries(entries) {
+  const now = Date.now()
+  const { queuePush } = await import('../sync/sync.js')
+  for (const e of entries) {
+    const rec = { ...e, id: e.id || `${e.table}:${e.normalizedLabel}`, updatedAt: now }
+    try { await txPut('lineRepo', rec) } catch { continue }
+    queuePush(`lineRepo:${rec.id}`, rec)
+  }
+  await loadLineRepo()
+}
+
+export async function deleteRepoEntry(id) {
+  try { await txDelete('lineRepo', id) } catch { return }
+  const { queuePush } = await import('../sync/sync.js')
+  queuePush(`lineRepo:${id}`, { __deleted: true, id })
+  await loadLineRepo()
+}
+
+// The old per-label mappings (aliasOverrides) become accepted repository
+// entries, once — each is a line that IS the item it was mapped to.
+export async function migrateAliasOverrides() {
+  try {
+    if (localStorage.getItem('sa_alias_migrated')) return
+    const old = await txGetAll('aliasOverrides')
+    const t = tt => (tt === 'quarterly' ? 'income' : tt)
+    const entries = old.filter(o => o.field).map(o => ({
+      id: `${t(o.tableType)}:${o.normalizedLabel}`, table: t(o.tableType), normalizedLabel: o.normalizedLabel,
+      rawLabel: o.rawLabel, section: o.field, role: 'total', sign: 1, origin: 'user', status: 'accepted',
+      reason: 'Your earlier mapping', fromTicker: null,
+    }))
+    if (entries.length) await saveRepoEntries(entries)
+    localStorage.setItem('sa_alias_migrated', '1')
+  } catch { /* retried next start */ }
+}
+
+export async function getTickerSnapshot(ticker) {
+  try { return (await txGet('tickerSnapshots', String(ticker).toUpperCase())) || null } catch { return null }
+}
+export async function saveTickerSnapshot(ticker, snap) {
+  try { await txPut('tickerSnapshots', { ...snap, ticker: String(ticker).toUpperCase(), savedAt: Date.now() }) } catch { /* non-critical */ }
 }
 

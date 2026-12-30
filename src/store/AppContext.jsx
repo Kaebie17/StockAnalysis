@@ -9,10 +9,11 @@ import { runTechnicals } from '../engine/technicals.js'
 import { assessDataQuality, materializeIncomeNormalization, hasAnyNormalization } from '../engine/dataQuality.js'
 import { METRICS } from '../engine/metrics.js'
 import { materializeFormulas, materializeCustomRows, recomputeNormalizedTargets, materializeSustainableGrowth } from '../engine/formulas.js'
+import { applySections, onRepoChange } from '../engine/sections.js'
 import { scoreQuality } from '../engine/quality.js'
 import { detectStage, detectSectorType } from '../engine/stage.js'
 import { runMarketExpectation } from '../engine/marketExpectation.js'
-import { getCached, setCached, deleteCached, clearAllCached, saveGuidance, loadGuidance, getClassification, onLiveInputChange } from '../utils/db.js'
+import { getCached, setCached, deleteCached, clearAllCached, saveGuidance, loadGuidance, getClassification, onLiveInputChange, loadLineRepo, migrateAliasOverrides } from '../utils/db.js'
 import { queuePush } from '../sync/sync.js'
 import { useSync } from '../sync/SyncProvider.jsx'
 import { listRevisions } from '../utils/db.js'
@@ -201,6 +202,25 @@ function reducer(s, a) {
           if (tagged?.value != null) delete merged[row.year].synthetic
         }
       }
+      // Filing lines that aren't a central item (src/engine/sections.js) — kept as
+      // their own rows under a section. Gap fill / Replace apply to them the same way.
+      let customFields = s.data.customFields || []
+      for (const ln of (a.lines || [])) {
+        const { values, ...def } = ln
+        const i = customFields.findIndex(f => f.key === ln.key)
+        if (i < 0) customFields = [...customFields, { ...def, table: a.tableType, line: true }]
+        else {
+          const ex = customFields[i]
+          const keepPlace = ex.placedBy === 'user'
+          customFields = customFields.map((f, j) => (j !== i ? f : { ...ex, label: def.label, context: def.context,
+            ...(keepPlace ? {} : { section: def.section, role: def.role, sign: def.sign, placedBy: def.placedBy, via: def.via, fixedSection: def.fixedSection }) }))
+        }
+        for (const [year, tagged] of Object.entries(values || {})) {
+          if (!merged[year]) merged[year] = { year }
+          const existingIsPasted = merged[year][ln.key]?.status === 'pasted'
+          if (tagged?.value != null && (a.overwrite || !existingIsPasted)) merged[year][ln.key] = tagged
+        }
+      }
       const newHistory = Object.values(merged).sort((x, y) => x.year.localeCompare(y.year))
       // A paste into the income table IS a reported-data event — a new year
       // closing, a restated figure from a fresh Screener/AR pull. It updates
@@ -215,10 +235,28 @@ function reducer(s, a) {
       // it. That silently made every ticker built up via "Add History" un-
       // syncable: real pasted effort, sitting on one device forever.
       const data = a.tableType === 'income'
-        ? { ...s.data, reportedIncomeHistory: newHistory, source: 'merged', deepSource: 'screener' }
-        : { ...s.data, [histKey]: newHistory, source: 'merged', deepSource: 'screener' }
+        ? { ...s.data, reportedIncomeHistory: newHistory, customFields, source: 'merged', deepSource: 'screener' }
+        : { ...s.data, [histKey]: newHistory, customFields, source: 'merged', deepSource: 'screener' }
       const computed = computeAll(data, s.assumptions, s.meAssumptions, s.scoreWeights, s.arData, { basis: data.basis })
       return { ...s, data, ...computed }
+    }
+    // A line moved to another section by the user, for this company only.
+    // section null = Unplaced; reset: true hands it back to the repository.
+    case 'MOVE_LINE': {
+      if (!s.data) return s
+      const customFields = (s.data.customFields || []).map(f => (f.key !== a.key ? f : a.reset
+        ? { ...f, placedBy: null, via: null }
+        : { ...f, section: a.section ?? null, placedBy: 'user', via: null, role: a.role || f.role || 'part' }))
+      const data = { ...s.data, customFields }
+      const computed = computeAll(data, s.assumptions, s.meAssumptions, s.scoreWeights, s.arData, { basis: data.basis })
+      return { ...s, data, ...computed }
+    }
+    // The section repository changed (an AI result, an edit, a sync) — every
+    // open ticker re-resolves its lines against it.
+    case 'RECOMPUTE': {
+      if (!s.data) return s
+      const computed = computeAll(s.data, s.assumptions, s.meAssumptions, s.scoreWeights, s.arData, { basis: s.data.basis })
+      return { ...s, ...computed }
     }
     case 'PRICE_UPDATE': {
       if (!s.data || a.price == null) return s
@@ -320,7 +358,12 @@ function reducer(s, a) {
       })
 
       let customFields = s.data.customFields || []
-      if (mode === 'new') customFields = [...customFields, newField]
+      // A merged line stays a line, in the first source's section.
+      const firstLine = customFields.find(f => f.key === sourceKeys[0] && f.line)
+      if (mode === 'new') customFields = [...customFields, firstLine
+        ? { ...newField, line: true, normalizedLabel: firstLine.normalizedLabel, section: firstLine.section,
+            role: firstLine.role, sign: 1, placedBy: 'user', via: null }
+        : newField]
       customFields = customFields.filter(f => !keysToRemove.includes(f.key))
 
       // The merged row inherits whatever the FIRST selected source was
@@ -447,6 +490,7 @@ function reducer(s, a) {
         reportedIncomeHistory: strip(s.data.reportedIncomeHistory || s.data.incomeHistory),
         balanceHistory: strip(s.data.balanceHistory),
         cashflowHistory: strip(s.data.cashflowHistory),
+        ...(s.data.quarterlyHistory ? { quarterlyHistory: strip(s.data.quarterlyHistory) } : {}),
       }
       const computed = computeAll(data, s.assumptions, s.meAssumptions, s.scoreWeights, s.arData,
                                   { basis: data.basis })
@@ -587,6 +631,10 @@ export function computeAll(data, assumptions, meAssumptions, weights, arData = n
   // change. Idempotent — a no-op once the old array is gone, so calling it
   // again inside migrateStoredData() below is harmless.
   data = migrateNormalizedTable(data)
+  // Filing lines → their sections, and each central item's value from its lines
+  // where nothing was reported (src/engine/sections.js). First, so every step
+  // below — data quality, normalization, formulas — sees those values.
+  data = applySections(data)
 // reportedIncomeHistory is the ONE income table — the true as-reported
   // baseline, PLUS netProfitNormalized/epsNormalized as real sibling fields
   // on the same rows (materializeIncomeNormalization, right below) whenever
@@ -727,6 +775,13 @@ export function AppProvider({ children }) {
   const [state, dispatch] = useReducer(reducer, initial)
   const { lastPulledAt } = useSync()
   const liveMarketRef = useRef(null)   // market of the open ticker, for rate/ERP updates
+
+  // Section repository: load it (and fold in the old label mappings) once, and
+  // re-resolve the open ticker's lines whenever it changes.
+  useEffect(() => {
+    migrateAliasOverrides().then(loadLineRepo)
+    return onRepoChange(() => dispatch({ type: 'RECOMPUTE' }))
+  }, [])
 
   // Persist the current (possibly Screener-merged) data whenever it changes, so a
   // pasted-history merge — not just the initial fetch — survives a reload.
@@ -1050,8 +1105,12 @@ export function AppProvider({ children }) {
   // { overwrite: true } to replace an already-populated field instead (see
   // MERGE_PASTED) — off by default everywhere this is called from.
   const applyPastedTable = useCallback((tableType, taggedRows, opts = {}) => {
-    dispatch({ type: 'MERGE_PASTED', tableType, taggedRows, overwrite: !!opts.overwrite })
+    dispatch({ type: 'MERGE_PASTED', tableType, taggedRows, overwrite: !!opts.overwrite, lines: opts.lines || [] })
     }, [])
+
+  const moveLine = useCallback((key, section, opts = {}) => {
+    dispatch({ type: 'MOVE_LINE', key, section, reset: !!opts.reset, role: opts.role })
+  }, [])
 
   const reset = useCallback(() => {
     dispatch({ type: 'RESET' })
@@ -1188,7 +1247,7 @@ export function AppProvider({ children }) {
 
   return (
     <AppContext.Provider value={{
-      state, load, recalc, overrideStage, reset, resetTicker, clearAllData, applyPastedTable, setQualInputs, dismissGap, setBetaWindowYears, setBasis, editHistoryCells, addCustomField, removeCustomField, mergeCustomFields, setAssignmentsForField, moveFieldAssignment, setGrowthMethodOverride, setGrowthMethodWindow, refreshPrice, refreshPriceHistory, refreshPeers, togglePeerConfirmation, setPeerWeight
+      state, load, recalc, overrideStage, reset, resetTicker, clearAllData, applyPastedTable, moveLine, setQualInputs, dismissGap, setBetaWindowYears, setBasis, editHistoryCells, addCustomField, removeCustomField, mergeCustomFields, setAssignmentsForField, moveFieldAssignment, setGrowthMethodOverride, setGrowthMethodWindow, refreshPrice, refreshPriceHistory, refreshPeers, togglePeerConfirmation, setPeerWeight
     }}>
       {children}
     </AppContext.Provider>

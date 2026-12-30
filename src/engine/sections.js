@@ -1,0 +1,442 @@
+/**
+ * src/engine/sections.js — the data table's sections.
+ *
+ * Every central item (a metrics.js field: Revenue, Trade Payables, Borrowings…)
+ * is a section, and a filing's own line items sit under the section they belong
+ * to. Formulas only ever read the central item, so placing a line never edits
+ * a formula — it only changes which figures add up to that item.
+ *
+ * A line is stored as a custom row (data.customFields, `line: true`) carrying
+ * its `section`, so it is edited, merged and removed like any other row.
+ *
+ * Where a line goes, in order:
+ *   1. this company's own choice (a drag in the data table) — never undone automatically
+ *   2. the repository — the built-in list below, plus entries learned since
+ *      (AI on a click, or the user), shared by every company
+ *   3. the heading it was filed under, when that heading is an item itself
+ *      ("Trade payables" → "Dues to MSME")
+ *   4. otherwise Unplaced
+ * Steps 1 and 3 are stored on the line; step 2 is looked up again on every
+ * recompute, so a repository change reaches every company the next time it opens.
+ *
+ * A central item's value for a year: the reported figure; else a line marked as
+ * the whole item; else the sum of its part lines (flagged — parts may be missing).
+ */
+import { METRICS } from './metrics.js'
+import { normalizeLabel, SKIP_SCALE, parsePastedTable } from '../utils/pasteParser.js'
+
+export const OTHER = '__other'   // known line, not used in any calculation
+export const UNPLACED = null
+
+export const metricsTable = t => (t === 'quarterly' ? 'income' : t)
+const val = x => (x && typeof x === 'object' ? x.value : x)
+const histKeyFor = t => (t === 'income' ? 'reportedIncomeHistory' : `${t}History`)
+const historyOf = (data, t) => (t === 'income' ? (data.reportedIncomeHistory || data.incomeHistory || []) : (data[histKeyFor(t)] || []))
+
+// Sections a heading's untitled sub-lines may fall into. Aggregates (Total
+// Assets, Current Liabilities, Net Profit) are left out on purpose: everything
+// under "Current liabilities" is not current liabilities' parts in any useful sense.
+const INHERITABLE = new Set([
+  'revenue', 'otherIncome', 'interest', 'depreciation', 'tax', 'reserves', 'totalDebt',
+  'cash', 'tradeReceivables', 'inventories', 'tradePayables', 'advanceFromCustomers', 'capex',
+])
+
+// ── Built-in repository ──────────────────────────────────────────────────────
+// Common filing lines under each section, as printed (normalized when loaded).
+// sign −1 = the line reduces the item ("Allowance for expected credit loss").
+const BUILTIN_PARTS = {
+  income: {
+    revenue: ['Sale of products', 'Sale of goods', 'Sale of services', 'Income from services',
+      'Other operating revenue', 'Other operating revenues', 'Other operating income',
+      'Revenue from contracts with customers', 'Contract revenue', 'Export sales', 'Domestic sales'],
+    otherIncome: ['Interest income', 'Dividend income', 'Rental income', 'Net gain on sale of investments',
+      'Gain on sale of investments', 'Net gain on fair value changes', 'Net gain on financial assets',
+      'Profit on sale of property, plant and equipment', 'Foreign exchange gain', 'Net foreign exchange gain',
+      'Miscellaneous income', 'Other non-operating income', 'Liabilities no longer required written back'],
+    interest: ['Interest on borrowings', 'Interest on lease liabilities', 'Interest on others',
+      'Other borrowing costs', 'Interest on income tax', 'Interest on term loans', 'Interest on working capital'],
+    depreciation: ['Depreciation on property, plant and equipment', 'Depreciation of property, plant and equipment',
+      'Depreciation on right-of-use assets', 'Depreciation of right-of-use assets', 'Depreciation on investment property',
+      'Amortisation of intangible assets', 'Amortization of intangible assets', 'Amortisation of other intangible assets'],
+    tax: ['Current tax', 'Deferred tax', 'Deferred tax charge/(credit)', 'Tax relating to earlier years',
+      'Tax pertaining to earlier years', 'Earlier years tax', 'Short/(excess) provision of earlier years',
+      'MAT credit entitlement'],
+  },
+  balance: {
+    reserves: ['Securities premium', 'Securities premium reserve', 'General reserve', 'Capital reserve',
+      'Capital redemption reserve', 'Debenture redemption reserve', 'Other reserves', 'Retained earnings',
+      'Surplus in statement of profit and loss', 'Other comprehensive income reserve', 'Share options outstanding account'],
+    totalDebt: ['Long term borrowings', 'Short term borrowings', 'Non-current borrowings', 'Current borrowings',
+      'Borrowings (non-current)', 'Borrowings (current)', 'Current maturities of long-term debt',
+      'Current maturities of long term borrowings', 'Lease liabilities', 'Non-current lease liabilities',
+      'Current lease liabilities', 'Other borrowings', 'Debentures', 'Term loans', 'Working capital loans', 'Commercial paper'],
+    cash: ['Cash on hand', 'Balances with banks', 'Balances with banks in current accounts', 'Cheques, drafts on hand',
+      'Bank balances other than cash and cash equivalents', 'Other bank balances'],
+    tradeReceivables: ['Trade receivables considered good - secured', 'Trade receivables considered good - unsecured',
+      'Trade receivables which have significant increase in credit risk', 'Trade receivables - credit impaired',
+      'Unsecured, considered good', 'Secured, considered good', 'Unbilled receivables',
+      ['Allowance for expected credit loss', -1], ['Allowance for doubtful debts', -1], ['Loss allowance', -1]],
+    inventories: ['Raw materials', 'Raw materials and components', 'Work-in-progress', 'Work in progress',
+      'Finished goods', 'Stock-in-trade', 'Traded goods', 'Stores and spares', 'Stores, spares and loose tools',
+      'Loose tools', 'Packing materials', 'Goods in transit'],
+    tradePayables: ['Total outstanding dues of micro enterprises and small enterprises',
+      'Total outstanding dues of creditors other than micro enterprises and small enterprises',
+      'Dues to micro and small enterprises', 'Dues to micro, small and medium enterprises', 'Dues to MSME',
+      'Dues to others', 'Acceptances', 'Trade payables - MSME', 'Trade payables - others'],
+    advanceFromCustomers: ['Advances from customers', 'Advance received from customers', 'Customer advances',
+      'Unearned revenue', 'Income received in advance'],
+  },
+  cashflow: {
+    capex: ['Purchase of intangible assets', 'Acquisition of intangible assets', 'Payment for property, plant and equipment',
+      'Payments for property, plant and equipment', 'Purchase of property, plant and equipment and intangible assets',
+      'Capital expenditure on property, plant and equipment'],
+  },
+}
+
+// Lines every filing prints that no calculation here uses — known, so they are
+// not left in Unplaced asking for a decision.
+const BUILTIN_OTHER = {
+  income: ['Expenses', 'Total expenses', 'Total income', 'Purchases of stock-in-trade', 'Purchase of stock-in-trade',
+    'Changes in inventories of finished goods, work-in-progress and stock-in-trade', 'Changes in inventories',
+    'Change in inventory', 'Employee benefits expense', 'Employee benefit expense', 'Employee cost', 'Other expenses',
+    'Power and fuel', 'Other mfr. exp', 'Selling and admin', 'Manufacturing cost', 'Excise duty', 'OPM', 'Sales growth',
+    'Profit before exceptional items and tax', 'Other comprehensive income', 'Total comprehensive income',
+    'Total comprehensive income for the year', 'Items that will not be reclassified to profit or loss',
+    'Items that will be reclassified to profit or loss', 'Income tax relating to these items', 'Basic', 'Diluted',
+    'Earnings per equity share', 'Other income normal', 'YOY Sales Growth', 'YOY Profit Growth', 'Raw PDF',
+    'Owners of the company', 'Owners of the parent', 'Non-controlling interests'],
+  balance: ['Capital work-in-progress', 'CWIP', 'Investments', 'Non-current investments', 'Current investments',
+    'Investment property', 'Goodwill', 'Other intangible assets', 'Intangible assets', 'Intangible assets under development',
+    'Right-of-use assets', 'Deferred tax assets', 'Deferred tax assets (net)', 'Deferred tax liabilities',
+    'Deferred tax liabilities (net)', 'Loans', 'Other financial assets', 'Other non-current assets', 'Other current assets',
+    'Current tax assets', 'Current tax assets (net)', 'Income tax assets', 'Current tax liabilities', 'Current tax liabilities (net)',
+    'Provisions', 'Other financial liabilities', 'Other current liabilities', 'Other non-current liabilities',
+    'Other liabilities', 'Other assets', 'Non-controlling interests', 'Non-controlling interest', 'Non controlling int',
+    'Assets held for sale', 'Financial assets', 'Financial liabilities', 'Non-current assets', 'Total non-current assets',
+    'Non-current liabilities', 'Total non-current liabilities', 'Current liabilities', 'Current assets', 'Equity',
+    'Land', 'Building', 'Buildings', 'Plant and machinery', 'Plant machinery', 'Equipments', 'Computers',
+    'Furniture n fittings', 'Furniture and fixtures', 'Vehicles', 'Office equipment', 'Gross block',
+    'Accumulated depreciation', 'Other fixed assets', 'Loans n advances', 'Other asset items', 'Other liability items',
+    'Preference capital', 'Face value', 'No. of equity shares', 'New bonus shares'],
+  cashflow: ['Net cash flow', 'Net increase/(decrease) in cash and cash equivalents', 'Net increase in cash and cash equivalents',
+    'Proceeds from sale of property, plant and equipment', 'Fixed assets sold', 'Investments purchased', 'Investments sold',
+    'Interest received', 'Dividends received', 'Dividend received', 'Profit from operations', 'Receivables', 'Inventory',
+    'Payables', 'Loans advances', 'Other WC items', 'Direct taxes', 'Interest paid', 'Dividends paid', 'Dividend paid',
+    'Proceeds from borrowings', 'Repayment of borrowings', 'Proceeds from shares', 'Other financing items',
+    'Other investing items', 'Cash and cash equivalents at the beginning of the year',
+    'Cash and cash equivalents at the end of the year', 'Income taxes paid', 'Income tax paid',
+    'Repayment of lease liabilities', 'Payment of lease liabilities', 'Acquisition of companies', 'Shares acquired'],
+}
+
+const BUILTIN = {}   // table → Map(normalizedLabel → { section, sign, rawLabel })
+for (const t of ['income', 'balance', 'cashflow']) {
+  const m = new Map()
+  for (const [section, list] of Object.entries(BUILTIN_PARTS[t] || {})) {
+    for (const item of list) {
+      const [raw, sign] = Array.isArray(item) ? item : [item, 1]
+      m.set(normalizeLabel(raw), { section, sign, role: 'part', rawLabel: raw })
+    }
+  }
+  for (const raw of BUILTIN_OTHER[t] || []) {
+    const n = normalizeLabel(raw)
+    if (!m.has(n)) m.set(n, { section: OTHER, sign: 1, role: 'part', rawLabel: raw })
+  }
+  BUILTIN[t] = m
+}
+
+/** Built-in entries for the Repository screen: [{ table, section, rawLabel, sign }]. */
+export function builtinEntries() {
+  const out = []
+  for (const [table, m] of Object.entries(BUILTIN)) {
+    for (const e of m.values()) out.push({ table, ...e })
+  }
+  return out
+}
+
+/** Labels the parser must never take as a central item by prefix (pasteParser's opts.parts). */
+const partSets = {}
+export function partLabels(tableType) {
+  const t = metricsTable(tableType)
+  if (!partSets[t]) partSets[t] = new Set(BUILTIN[t]?.keys() || [])
+  const out = new Set(partSets[t])
+  for (const e of learned.values()) if (e.table === t && !e.deleted) out.add(e.normalizedLabel)
+  return out
+}
+
+// ── Learned repository (held here, loaded and saved by db.js) ─────────────────
+// { id: `${table}:${normalizedLabel}`, table, normalizedLabel, rawLabel, section,
+//   role, sign, origin: 'ai'|'user', status: 'auto'|'accepted', fromTicker, reason, updatedAt }
+let learned = new Map()
+let repoVersion = 0
+const repoListeners = new Set()
+export function setLearnedRepo(entries) {
+  learned = new Map((entries || []).filter(e => e?.id && !e.deleted).map(e => [e.id, e]))
+  repoVersion++
+  for (const fn of repoListeners) fn()
+}
+export function learnedEntries() { return [...learned.values()] }
+export function getRepoVersion() { return repoVersion }
+export function onRepoChange(fn) { repoListeners.add(fn); return () => repoListeners.delete(fn) }
+
+const STARTS_MIN = 12   // a long printed line may carry a suffix ("… (refer note 12)")
+function findIn(map, norm) {
+  if (map.has(norm)) return map.get(norm)
+  let best = null, bestLen = 0
+  for (const [k, e] of map) {
+    if (k.length >= STARTS_MIN && k.length > bestLen && norm.startsWith(k)) { best = e; bestLen = k.length }
+  }
+  return best
+}
+function learnedMap(t) {
+  const m = new Map()
+  for (const e of learned.values()) if (e.table === t) m.set(e.normalizedLabel, e)
+  return m
+}
+
+/** Where the repository puts a label: { section, role, sign, via } or null. */
+export function repoLookup(tableType, norm) {
+  const t = metricsTable(tableType)
+  const own = findIn(learnedMap(t), norm)
+  if (own) return { section: own.section, role: own.role || 'part', sign: own.sign ?? 1,
+    via: { kind: own.origin === 'ai' ? 'ai' : 'user', id: own.id, status: own.status, fromTicker: own.fromTicker, reason: own.reason } }
+  const b = findIn(BUILTIN[t] || new Map(), norm)
+  if (b) return { section: b.section, role: 'part', sign: b.sign, via: { kind: 'builtin' } }
+  return null
+}
+
+// metrics.js aliases, for resolving a heading or a "Total …" line to its item.
+function aliasField(tableType, norm) {
+  const t = metricsTable(tableType)
+  for (const [key, m] of Object.entries(METRICS)) {
+    if (m.table === t && (m.screener || []).includes(norm)) return key
+  }
+  return null
+}
+
+/** Sections for one statement, in metrics.js order: [{ key, label }]. */
+export function sectionsFor(tableType) {
+  const t = metricsTable(tableType)
+  return Object.entries(METRICS).filter(([, m]) => m.table === t).map(([key, m]) => ({ key, label: m.label }))
+}
+export function sectionLabel(key) {
+  if (key === OTHER) return 'Not used in calculations'
+  if (key == null) return 'Unplaced'
+  return METRICS[key]?.label || key
+}
+
+// Percent and per-share lines are never scaled by the statement's units.
+const isPerShare = label => /per\s*share|\(\s*(rs|₹|inr)\.?\s*\)|\beps\b/i.test(label)
+
+const TABLE_TAG = { income: 'i', quarterly: 'q', balance: 'b', cashflow: 'c' }
+const slug = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48) || 'line'
+
+/**
+ * Filing lines from one parsed table (parsePastedTable's `lines`) → line items
+ * with a placement. Lines that matched a central item are skipped — their
+ * figures already went to that item. Values stay as filed (unscaled).
+ *
+ * @returns [{ key, label, normalizedLabel, section, role, sign, placedBy, via,
+ *            unscaled, values: { year: number }, context: { above, below, heading } }]
+ */
+export function placeLines(lines, tableType) {
+  const out = []
+  const usedKeys = new Set()
+  let heading = null          // { section, label } while inside an item's sub-lines
+  const labelAt = i => lines[i]?.rawLabel || null
+
+  lines.forEach((ln, i) => {
+    const hasValues = Object.keys(ln.values || {}).length > 0
+    const norm = ln.normalizedLabel
+    if (!hasValues) {
+      // A heading. It opens a section's sub-lines only when it names a leaf item.
+      const f = ln.matchedField || aliasField(tableType, norm) || repoLookup(tableType, norm)?.section
+      heading = f && INHERITABLE.has(f) ? { section: f, label: ln.rawLabel } : { section: null, label: ln.rawLabel }
+      return
+    }
+    if (ln.matchedField) {
+      if (heading?.section && ln.matchedField !== heading.section) heading = null
+      return
+    }
+
+    let placed = null
+    if (ln.isPct || isPerShare(ln.rawLabel)) {
+      placed = { section: OTHER, role: 'part', sign: 1, placedBy: 'builtin', via: { kind: 'builtin' } }
+    } else if (ln.aliasField) {
+      // Printed twice with different figures (non-current + current) — both parts.
+      placed = { section: ln.aliasField, role: 'part', sign: 1, placedBy: 'builtin', via: { kind: 'builtin' }, fixed: true }
+    } else {
+      const r = repoLookup(tableType, norm)
+      if (r) placed = { ...r, placedBy: r.via.kind === 'builtin' ? 'builtin' : 'repo' }
+    }
+    // "Total trade payables" — the whole of the item it names, or of the open heading.
+    if (!placed && norm.startsWith('total')) {
+      const f = aliasField(tableType, norm.slice(5))
+      const section = f || (heading?.section && (norm.slice(5) === normalizeLabel(heading.label)) ? heading.section : null)
+      if (section) placed = { section, role: 'total', sign: 1, placedBy: 'heading', via: { kind: 'heading', heading: heading?.label || null } }
+    }
+    if (!placed && heading?.section) {
+      placed = { section: heading.section, role: 'part', sign: 1, placedBy: 'heading', via: { kind: 'heading', heading: heading.label } }
+    }
+    const sameSection = placed && heading?.section && placed.section === heading.section
+    if (placed && heading?.section && !sameSection) heading = null
+    // "Total trade payables" closes its heading; "Total outstanding dues of MSME" is just a part.
+    if (norm.startsWith('total') && !(sameSection && placed.role === 'part')) heading = null
+
+    let key = `ln_${TABLE_TAG[tableType] || 'x'}_${slug(ln.rawLabel)}`
+    if (usedKeys.has(key)) key = `${key}_${slug(heading?.label || String(i))}`
+    while (usedKeys.has(key)) key = `${key}_${i}`
+    usedKeys.add(key)
+
+    out.push({
+      key, label: ln.rawLabel, normalizedLabel: norm,
+      section: placed?.section ?? UNPLACED, role: placed?.role || 'part', sign: placed?.sign ?? 1,
+      placedBy: placed?.placedBy || null, via: placed?.via || null, fixedSection: !!placed?.fixed,
+      unscaled: !!(ln.isPct || isPerShare(ln.rawLabel) || SKIP_SCALE.has(norm)),
+      values: ln.values,
+      context: { above: labelAt(i - 1), below: labelAt(i + 1), heading: heading?.label || null },
+    })
+  })
+  return out
+}
+
+/** Counts for an import preview. */
+export function placementSummary(lineItems) {
+  const s = { placed: 0, other: 0, unplaced: 0 }
+  for (const l of lineItems || []) {
+    if (l.section === OTHER) s.other++
+    else if (l.section == null) s.unplaced++
+    else s.placed++
+  }
+  return s
+}
+
+// ── Recompute: placements, then each item's value from its lines ──────────────
+
+/**
+ * Re-resolves every line not placed by the user or its heading against the
+ * repository as it stands now, then writes each central item's value from its
+ * lines wherever the item has no reported figure (status 'fromLines',
+ * recomputed every pass, never stored as if reported).
+ */
+export function applySections(data) {
+  if (!data?.customFields?.some(f => f.line)) return data
+  let changed = false
+  const customFields = data.customFields.map(f => {
+    if (!f.line || f.placedBy === 'user' || f.placedBy === 'heading') return f
+    const r = f.unscaled ? { section: OTHER, role: 'part', sign: 1, via: { kind: 'builtin' } } : repoLookup(f.table, f.normalizedLabel)
+    if (f.fixedSection && !r) return f   // a duplicate-label part keeps its item
+    const section = r?.section ?? UNPLACED
+    const placedBy = r ? (r.via.kind === 'builtin' ? 'builtin' : 'repo') : null
+    if (section === f.section && placedBy === f.placedBy && (r?.role || 'part') === (f.role || 'part')
+      && (r?.sign ?? 1) === (f.sign ?? 1) && JSON.stringify(r?.via || null) === JSON.stringify(f.via || null)) return f
+    changed = true
+    return { ...f, section, role: r?.role || 'part', sign: r?.sign ?? 1, placedBy, via: r?.via || null }
+  })
+  let out = changed ? { ...data, customFields } : data
+
+  for (const table of ['income', 'quarterly', 'balance', 'cashflow']) {
+    const lines = customFields.filter(f => f.line && f.table === table && f.section && f.section !== OTHER)
+    const hist = historyOf(out, table)
+    const touched = new Set(lines.map(f => f.section))
+    // Items that held a from-lines value before but have no lines now.
+    for (const r of hist) for (const [k, v] of Object.entries(r)) if (v?.status === 'fromLines') touched.add(k)
+    if (!touched.size || !hist.length) continue
+    let histChanged = false
+    const newHist = hist.map(row => {
+      let next = row
+      for (const section of touched) {
+        const existing = row[section]
+        if (existing && existing.status !== 'fromLines') continue   // reported wins
+        const mine = lines.filter(f => f.section === section)
+        const total = mine.find(f => f.role === 'total' && val(row[f.key]) != null)
+        const parts = mine.filter(f => f.role !== 'total' && val(row[f.key]) != null)
+        let value = null, formula = null, partial = false
+        if (total) { value = val(row[total.key]); formula = total.label }
+        else if (parts.length) {
+          value = parts.reduce((s, f) => s + (f.sign ?? 1) * val(row[f.key]), 0)
+          formula = parts.map(f => f.label).join(' + ')
+          partial = true
+        }
+        if (value != null && METRICS[section]?.alwaysPositive) value = Math.abs(value)
+        if (value == null) {
+          if (existing) { const { [section]: _d, ...rest } = next; next = rest; histChanged = true }
+          continue
+        }
+        if (existing?.value === value && existing?.formula === formula) continue
+        next = { ...next, [section]: { value, status: 'fromLines', formula, partial, parts: parts.length } }
+        histChanged = true
+      }
+      return next
+    })
+    if (histChanged) out = { ...out, [histKeyFor(table)]: newHist }
+  }
+  return out
+}
+
+/**
+ * Warnings only — nothing here changes a figure.
+ * @returns { [section]: [{ year, kind: 'partial'|'mismatch', message }] , unplaced: n }
+ */
+export function sectionChecks(data, tableType) {
+  const out = {}
+  const lines = (data?.customFields || []).filter(f => f.line && f.table === tableType)
+  const div = data?.currency === 'INR' ? 1e7 : 1e6
+  const unit = data?.currency === 'INR' ? 'Cr' : 'M'
+  const fmt = v => Math.round(v / div).toLocaleString()
+  for (const row of historyOf(data || {}, tableType)) {
+    const bySection = {}
+    for (const f of lines) if (f.section && f.section !== OTHER) (bySection[f.section] ||= []).push(f)
+    for (const [section, mine] of Object.entries(bySection)) {
+      const cur = row[section]
+      if (cur == null) continue
+      if (cur.status === 'fromLines' && cur.partial) {
+        ;(out[section] ||= []).push({ year: row.year, kind: 'partial',
+          message: `${row.year}: built from ${cur.parts} line${cur.parts === 1 ? '' : 's'} — may be incomplete` })
+        continue
+      }
+      const parts = mine.filter(f => f.role !== 'total' && val(row[f.key]) != null)
+      if (parts.length < 2) continue
+      const sum = parts.reduce((s, f) => s + (f.sign ?? 1) * val(row[f.key]), 0)
+      const ref = val(cur)
+      const s = METRICS[section]?.alwaysPositive ? Math.abs(sum) : sum
+      if (Math.abs(s - ref) > Math.max(Math.abs(ref) * 0.01, div * 0.6)) {
+        ;(out[section] ||= []).push({ year: row.year, kind: 'mismatch',
+          message: `${row.year}: lines add to ${fmt(s)}, item shows ${fmt(ref)} ${unit} — a line may be missing or misplaced` })
+      }
+    }
+  }
+  out.unplaced = lines.filter(f => f.section == null).length
+  return out
+}
+
+/** How a line got where it is, in a few words. */
+export function placementNote(f) {
+  const v = f.via
+  if (f.placedBy === 'user') {
+    const r = repoLookup(f.table, f.normalizedLabel)
+    return r && r.section !== f.section ? `your choice (repository: ${sectionLabel(r.section)})` : 'your choice'
+  }
+  if (f.placedBy === 'heading') return v?.heading ? `filed under "${v.heading}"` : 'from its heading'
+  if (v?.kind === 'ai') return `AI${v.fromTicker ? ` · ${v.fromTicker}` : ''}${v.status === 'auto' ? ' · not yet accepted' : ''}`
+  if (v?.kind === 'user') return 'repository'
+  if (v?.kind === 'builtin') return null
+  return null
+}
+
+// ── One way in for every import (paste box, gap fill, workbook) ───────────────
+
+/** Parse a pasted/converted table and place its filing lines. */
+export function readTable(text, tableType) {
+  const parsed = parsePastedTable(text, tableType, { parts: partLabels(tableType) })
+  const lineItems = parsed.rejected ? [] : placeLines(parsed.lines || [], tableType)
+  return { ...parsed, lineItems, placement: placementSummary(lineItems) }
+}
+
+/** Line items ready for MERGE_PASTED: values scaled (except % / per-share) and tagged. */
+export function tagLineItems(lineItems, scale = 1) {
+  return (lineItems || []).map(({ values, ...def }) => ({
+    ...def,
+    values: Object.fromEntries(Object.entries(values || {}).map(([y, v]) =>
+      [y, { value: def.unscaled ? v : v * scale, status: 'pasted', formula: null }])),
+  }))
+}
