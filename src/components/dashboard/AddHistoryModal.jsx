@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { parsePastedTable, tagPastedRows } from '../../utils/pasteParser.js'
+import { screenerXlsxToPaste } from '../../utils/screenerXlsx.js'
 import { expandHints as expandersFor, METRICS } from '../../engine/metrics.js'
 import { parseHoldings } from '../../engine/parseHoldings.js'
 import { useApp } from '../../store/AppContext.jsx'
@@ -61,6 +62,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
   const [pasteText, setPasteText] = useState({ income: '', quarterly: '', balance: '', cashflow: '', holdings: '' })
   const [results, setResults] = useState(null)      // { income:{…}, …, holdings:{ok,…} }
   const [applied, setApplied] = useState(false)
+  const [xlsxNote, setXlsxNote] = useState(null)   // { ok, msg } after loading a Screener export
   // Gap fill is the safe default and always available, not just conditionally
   // shown when an overlap happens to exist — it never overwrites a field that
   // already has a value, regardless of that value's origin (auto-fetched,
@@ -97,6 +99,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
     setPasteText({ income: '', quarterly: '', balance: '', cashflow: '', holdings: '' })
     setResults(null)
     setApplied(false)
+    setXlsxNote(null)
     setPasteMode('gapFill')
     ;(async () => {
       const next = {}
@@ -110,6 +113,21 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
 
   if (!open) return null
   const url = screenerUrl(ticker)
+
+  // Screener's "Export to Excel" file fills the same boxes a paste would, so it
+  // gets the same preview, alias mapping and gap-fill/replace choice.
+  const loadXlsx = async (file) => {
+    if (!file) return
+    setXlsxNote(null)
+    try {
+      const { company, text, years } = await screenerXlsxToPaste(await file.arrayBuffer())
+      setPasteText(prev => ({ ...prev, ...text }))
+      setResults(null)
+      setXlsxNote({ ok: true, msg: `Loaded ${company || file.name} (${years[0]} – ${years.at(-1)}) into the boxes below. Check it's ${ticker}, then preview and apply as usual.` })
+    } catch (e) {
+      setXlsxNote({ ok: false, msg: e?.message || 'Could not read that file.' })
+    }
+  }
   // A data-quality flag names exactly one table where the answer lives — showing
   // the other four alongside it just makes the user hunt for the one that
   // matters. General "Add more history" (no focusTable) still gets everything.
@@ -300,6 +318,17 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
                 ? `Copy the ${focusLabel} table and paste it below.`
                 : 'Copy whichever tables you want to add, paste each into its box. Fill only the ones you have.'}
             </p>
+
+            {!focusLabel && (
+              <div className="space-y-1">
+                <label className="btn-ghost text-sm w-full inline-flex items-center justify-center cursor-pointer">
+                  📄 Or upload Screener's Excel export
+                  <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    className="hidden" onChange={e => { loadXlsx(e.target.files?.[0]); e.target.value = '' }} />
+                </label>
+                {xlsxNote && <p className={`text-xs ${xlsxNote.ok ? 'text-bull' : 'text-bear'}`}>{xlsxNote.msg}</p>}
+              </div>
+            )}
 
             <div className="space-y-3">
               {visibleTables.map(t => (
