@@ -2204,7 +2204,8 @@ export function buildEstimate(ratioResult, opts = {}) {
   if (peWeak && !isFinancialSector) {
     const sales = buildEvSalesEstimate(ratioResult, resolvedOpts)
     if (sales) {
-      const ebitdaNote = ebitdaSuitability && ebitdaSuitability.suitability !== 'suitable' ? ' EV/EBITDA was also not usable.' : ''
+      const ebitdaNote = ebitdaSuitability && ebitdaSuitability.suitability !== 'suitable'
+        ? ` EV/EBITDA was also not usable: ${ebitdaSuitability.reasons.join(' ') || 'too little reliable EBITDA history.'}` : ''
       return { ...sales, degraded: [...sales.degraded,
         `P/E-based valuation is on weak footing for this stock: ${peSuitability.reasons.join(' ')}${ebitdaNote}`] }
     }
