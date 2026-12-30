@@ -123,6 +123,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   // instead of just landing on an undifferentiated list.
   const [focusField, setFocusField] = useState(null)
   const [showOther, setShowOther] = useState(false)
+  const [showUnplaced, setShowUnplaced] = useState(false)
   const [addHistoryOpen, setAddHistoryOpen] = useState(false)
   const [aiState, setAiState] = useState(null)        // { busy } | { note } after "Place with AI"
   // The last output value the user actually saw for each formula, per
@@ -398,18 +399,23 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   const labelCount = lineFields.reduce((acc, f) => ({ ...acc, [f.normalizedLabel]: (acc[f.normalizedLabel] || 0) + 1 }), {})
   const renderLine = f => (
     <EditableRow key={f.key} field={f.key} years={years} indent
-      label={labelCount[f.normalizedLabel] > 1 && f.context?.heading ? `${f.label} · ${f.context.heading}` : f.label}
+      label={(labelCount[f.normalizedLabel] > 1 && f.context?.heading ? `${f.label} · ${f.context.heading}` : f.label)
+        + ((f.sign ?? 1) < 0 && f.section && f.section !== OTHER ? ' (−)' : '')}
       cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
       commitCell={commitCell} cellKey={cellKey}
-      onRemove={() => { if (window.confirm(`Remove "${f.label}" and all its values? This can't be undone.`)) removeCustomField(f.key) }}
-      assignmentNote={assignmentSummary(data, f.key)}
-      onNavigate={() => goToFormulas(f.key)}
       focused={focusField === f.key}
       consumers={consumersOf(data, f.key)} table={table}
       onDropAssignment={payload => handleDropAssignment(payload, f.key, f.label)}
       dragLine={f.key} onDropLine={onLineDrop(f.section ?? null)}
-      lineControl={<LineControl f={f} options={sectionOptions} onMove={moveLine} />}
+      lineControl={<LineMenu f={f} options={sectionOptions} onMove={moveLine}
+        onRemove={() => { if (window.confirm(`Remove "${f.label}" and all its values? This can't be undone.`)) removeCustomField(f.key) }} />}
     />
+  )
+  // Heading band that opens a section block, like a printed statement.
+  const sectionHeader = (field, label) => (
+    <GroupRow colSpan={years.length + 1} onDropLine={onLineDrop(field)}>
+      <span className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">{label}</span>
+    </GroupRow>
   )
   const renderChecks = section => {
     const list = checks[section]
@@ -516,7 +522,10 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
             <tbody>
               {shownTrackedKeys.map(field => (
                 <React.Fragment key={field}>
+                  {linesBySection[field]?.length > 0 && sectionHeader(field, METRICS[field]?.label || field)}
+                  {(linesBySection[field] || []).map(renderLine)}
                   <EditableRow label={METRICS[field]?.label || field} field={field} years={years}
+                    bold={linesBySection[field]?.length > 0}
                     cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
                     commitCell={commitCell} cellKey={cellKey}
                     assignmentNote={assignmentSummary(data, field)}
@@ -534,24 +543,8 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
                   />
                   {(computedRowsByAnchor[field] || []).map(renderComputedRow)}
                   {renderChecks(field)}
-                  {(linesBySection[field] || []).map(renderLine)}
                 </React.Fragment>
               ))}
-              {otherLines.length > 0 && groupHeader(OTHER, `Not used in calculations (${otherLines.length})`, null, !showOther, () => setShowOther(v => !v))}
-              {showOther && otherLines.map(renderLine)}
-              {unplacedLines.length > 0 && groupHeader(null, `Unplaced (${unplacedLines.length})`, (
-                <span className="ml-2 inline-flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] text-slate-500">drag a line onto its item, pick one from its menu, or</span>
-                  <button type="button" onClick={runAi} disabled={aiState?.busy}
-                    className="rounded bg-navy-700 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-navy-600 disabled:opacity-50">
-                    {aiState?.busy ? 'Asking AI…' : `🤖 Place ${unplacedLines.length} with AI`}
-                  </button>
-                </span>
-              ))}
-              {aiState?.note && (
-                <tr><td colSpan={years.length + 1} className="py-1 pl-4 text-[11px] text-slate-400">{aiState.note}</td></tr>
-              )}
-              {unplacedLines.map(renderLine)}
               {customFields.map(f => (
                 <React.Fragment key={f.key}>
                   <EditableRow label={f.label} field={f.key} years={years}
@@ -576,6 +569,21 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
                 </React.Fragment>
               ))}
               {leftoverComputedRows.map(renderComputedRow)}
+              {otherLines.length > 0 && groupHeader(OTHER, `Not used in calculations (${otherLines.length})`, null, !showOther, () => setShowOther(v => !v))}
+              {showOther && otherLines.map(renderLine)}
+              {unplacedLines.length > 0 && groupHeader(null, `Unplaced (${unplacedLines.length})`, (
+                <span className="ml-2 inline-flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] text-slate-500">drag a line onto its item, use its ⋯ menu, or</span>
+                  <button type="button" onClick={runAi} disabled={aiState?.busy}
+                    className="rounded bg-navy-700 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-navy-600 disabled:opacity-50">
+                    {aiState?.busy ? 'Asking AI…' : `🤖 Place ${unplacedLines.length} with AI`}
+                  </button>
+                </span>
+              ), !showUnplaced, () => setShowUnplaced(v => !v))}
+              {aiState?.note && (
+                <tr><td colSpan={years.length + 1} className="py-1 pl-4 text-[11px] text-slate-400">{aiState.note}</td></tr>
+              )}
+              {showUnplaced && unplacedLines.map(renderLine)}
             </tbody>
           </table>
         </div>
@@ -638,7 +646,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   )
 }
 
-function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEditingKey, commitCell, cellKey, onRemove, assignmentNote, onNavigate, muted, focused, div, reportedValueFor, consumers, table, onDropAssignment, indent, lineControl, dragLine, onDropLine, fromLines }) {
+function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEditingKey, commitCell, cellKey, onRemove, assignmentNote, onNavigate, muted, focused, div, reportedValueFor, consumers, table, onDropAssignment, indent, lineControl, dragLine, onDropLine, fromLines, bold }) {
   const [showPaste, setShowPaste] = useState(false)
   const [pasteText, setPasteText] = useState('')
   const [pasteWarning, setPasteWarning] = useState('')
@@ -720,16 +728,18 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
         if (payload) onDropAssignment(payload)
       } : undefined}
     >
-      <td className={'py-1 sticky left-0 pr-2 min-w-[11rem] ' + (indent ? 'pl-3 max-w-[16rem] ' : '') + (focused ? 'bg-accent/10' : dragOver ? 'bg-accent/20' : 'bg-navy-900') + ' ' + (muted ? 'text-slate-500 italic' : indent ? 'text-slate-400' : 'text-slate-300')}
+      <td className={'py-1 sticky left-0 pr-2 min-w-[11rem] ' + (indent ? 'pl-5 max-w-[16rem] cursor-grab ' : '') + (focused ? 'bg-accent/10' : dragOver ? 'bg-accent/20' : 'bg-navy-900') + ' ' + (muted ? 'text-slate-500 italic' : indent ? 'text-slate-400' : bold ? 'text-slate-100 font-semibold' : 'text-slate-300')}
         draggable={!!dragLine}
+        title={dragLine ? 'Drag onto another item to move this line' : undefined}
         onDragStart={dragLine ? e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('application/x-line', dragLine) } : undefined}>
-        {indent && <span className="text-slate-600 cursor-grab" title="Drag onto another item to move this line">↳ </span>}
         {label}
         {fromLines && (
-          <span className="ml-1 text-[10px] text-neutral" title="Years with no reported figure are built from the lines below">Σ</span>
+          <span className="ml-1 text-[10px] text-neutral" title="Years with no reported figure are the sum of the lines above">Σ</span>
         )}
-        <button onClick={() => { setShowPaste(s => !s); setPasteWarning('') }}
-          title="Bulk-fill this row from a paste" className="ml-1 text-slate-600 hover:text-accent">📋</button>
+        {!indent && (
+          <button onClick={() => { setShowPaste(s => !s); setPasteWarning('') }}
+            title="Bulk-fill this row from a paste" className="ml-1 text-slate-600 hover:text-accent">📋</button>
+        )}
         {onNavigate && (
           <button onClick={onNavigate}
             title={assignmentNote ? 'Go to its formula assignment' : 'Assign this row to a target or formula'}
@@ -738,7 +748,7 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
         {onRemove && (
           <button onClick={onRemove} title="Remove this row" className="ml-1 text-slate-600 hover:text-bear">✕</button>
         )}
-        {lineControl && <div className="mt-0.5">{lineControl}</div>}
+        {lineControl}
         {hasConsumers && (
           <button onClick={() => setShowConsumers(s => !s)}
             title="Which formulas read this row — drag one onto another row to reassign it"
@@ -1499,34 +1509,44 @@ function GrowthMethodRow({ data, formula, methodKey, label, setGrowthMethodWindo
   )
 }
 
-// A filing line's section, chosen by hand — the phone-friendly twin of dragging.
-// "Use repository" hands a line moved by the user back to the shared placement.
-function LineControl({ f, options, onMove }) {
+// A filing line's ⋯ menu — the phone-friendly twin of dragging. Opens on click
+// only. "Use repository" hands a line moved by the user back to the shared placement.
+function LineMenu({ f, options, onMove, onRemove }) {
+  const [open, setOpen] = useState(false)
   const note = placementNote(f)
   const value = f.section == null ? '' : f.section
   return (
-    <span className="flex flex-wrap items-center gap-1 text-[10px] not-italic">
-      <select value={value}
-        onChange={e => {
-          const v = e.target.value
-          if (v === '__reset') onMove(f.key, null, { reset: true })
-          else onMove(f.key, v === '' ? null : v)
-        }}
-        className="max-w-[9rem] bg-navy-800 border border-navy-700 rounded px-1 py-0 text-[10px] text-slate-300">
-        <option value="">Unplaced</option>
-        {options.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
-        <option value={OTHER}>Not used in calculations</option>
-        {f.placedBy === 'user' && <option value="__reset">↺ Use repository</option>}
-      </select>
-      {f.section && f.section !== OTHER && (
-        <button type="button" onClick={() => onMove(f.key, f.section, { role: f.role === 'total' ? 'part' : 'total' })}
-          title={f.role === 'total' ? 'This line is the whole item under another name — click to make it one part' : 'This line is one part of the item — click if it is the whole item under another name'}
-          className="rounded border border-navy-700 px-1 text-slate-500 hover:text-accent">
-          {f.role === 'total' ? '= whole' : '+ part'}{(f.sign ?? 1) < 0 ? ' (−)' : ''}
-        </button>
+    <>
+      <button type="button" onClick={() => setOpen(o => !o)} title="Move or remove this line"
+        className="ml-1 px-1 text-slate-600 hover:text-accent">⋯</button>
+      {open && (
+        <div className="mt-1 mb-0.5 flex flex-wrap items-center gap-1.5 text-[10px] font-normal not-italic">
+          <span className="text-slate-500">Counts toward</span>
+          <select value={value}
+            onChange={e => {
+              const v = e.target.value
+              if (v === '__reset') onMove(f.key, null, { reset: true })
+              else onMove(f.key, v === '' ? null : v)
+              setOpen(false)
+            }}
+            className="max-w-[9rem] bg-navy-800 border border-navy-700 rounded px-1 py-0 text-[10px] text-slate-300">
+            <option value="">Unplaced</option>
+            {options.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
+            <option value={OTHER}>Not used in calculations</option>
+            {f.placedBy === 'user' && <option value="__reset">↺ Use repository</option>}
+          </select>
+          {f.section && f.section !== OTHER && (
+            <button type="button" onClick={() => onMove(f.key, f.section, { role: f.role === 'total' ? 'part' : 'total' })}
+              title="A part is added with the other lines; the whole is the item's full figure under another name"
+              className="rounded border border-navy-700 px-1 text-slate-400 hover:text-accent">
+              {f.role === 'total' ? 'Is the whole item — make it a part' : 'Is one part — make it the whole item'}
+            </button>
+          )}
+          <button type="button" onClick={onRemove} className="text-slate-500 hover:text-bear">Remove line</button>
+          {note && <span className="w-full text-slate-600">{note}</span>}
+        </div>
       )}
-      {note && <span className="text-slate-600">{note}</span>}
-    </span>
+    </>
   )
 }
 
