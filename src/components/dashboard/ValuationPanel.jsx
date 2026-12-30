@@ -583,6 +583,14 @@ function EstimateRevisions({ state }) {
   // reference-different-but-value-identical re-render can't double-apply it.
   const lastAppliedSuggestionRef = useRef(null)
 
+  // The user removed this exact suggestion (a 'cleared' growth row after the
+  // row that applied it) — it isn't auto-applied again, only from a click.
+  const quarterlyRemoved = !!quarterlySuggestion && (() => {
+    const rows = revisions.filter(x => x.lever === 'growth').sort((a, b) => b.createdAt - a.createdAt)
+    const applied = rows.findIndex(x => x.disposition === 'revised' && x.newValue === quarterlySuggestion.to)
+    return applied > 0 && rows.slice(0, applied).some(x => x.disposition === 'cleared')
+  })()
+
   const r = state.ratioResult
   const ctx = r ? {
     revenue: r.revenue, netProfit: r.netProfit, totalAssets: r.totalAssets,
@@ -682,7 +690,7 @@ function EstimateRevisions({ state }) {
   // permission to act on arithmetic the app has already done, from numbers the
   // user pasted themselves, is the same mistake as the news prompt was.
   React.useEffect(() => {
-    if (!quarterlySuggestion) return
+    if (!quarterlySuggestion || quarterlyRemoved) return
     // Guard by CONTENT, checked synchronously before the async commit starts —
     // a content-identical suggestion re-rendered with a fresh object reference
     // (see lastAppliedSuggestionRef above) must not re-trigger commit() even
@@ -706,7 +714,14 @@ function EstimateRevisions({ state }) {
     // (it is gated on !overrides.growth), so this stops recomputing a truthy
     // suggestion at all once that catches up — the ref above only covers the
     // async gap until it does.
-  }, [quarterlySuggestion, commit])
+  }, [quarterlySuggestion, quarterlyRemoved, commit])
+
+  const applyQuarterly = () => commit({
+    lever: quarterlySuggestion.lever, years: quarterlySuggestion.years ?? null,
+    oldValue: quarterlySuggestion.from, newValue: quarterlySuggestion.to,
+    disposition: 'revised', trigger: 'quarterly-manual',
+    steps: quarterlySuggestion.steps, reason: quarterlySuggestion.reason,
+  })
 
   return (
     <div className="bg-navy-800/40 rounded-lg overflow-hidden">
@@ -744,9 +759,18 @@ function EstimateRevisions({ state }) {
               {quarterlySuggestion.steps.map((x, i) => (
                 <div key={i} className="text-[11px] text-slate-500">{x}</div>
               ))}
-              <div className="text-[11px] text-slate-500">
-                applying — growth {(quarterlySuggestion.from * 100).toFixed(1)}% → {(quarterlySuggestion.to * 100).toFixed(1)}%
-              </div>
+              {quarterlyRemoved ? (
+                <div className="text-[11px] text-slate-500">
+                  You removed this ·{' '}
+                  <button onClick={applyQuarterly} className="text-accent hover:text-accent-light">
+                    Apply growth {(quarterlySuggestion.from * 100).toFixed(1)}% → {(quarterlySuggestion.to * 100).toFixed(1)}%
+                  </button>
+                </div>
+              ) : (
+                <div className="text-[11px] text-slate-500">
+                  applying — growth {(quarterlySuggestion.from * 100).toFixed(1)}% → {(quarterlySuggestion.to * 100).toFixed(1)}%
+                </div>
+              )}
             </div>
           )}
 
