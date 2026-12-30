@@ -79,17 +79,28 @@ function sheetRows(xml, ss) {
   return rows
 }
 
-async function readDataSheet(buf) {
+/** Every sheet in the workbook: [{ name, rows }], rows as arrays of cell strings. */
+export async function readWorkbook(buf) {
   const get = await unzip(buf)
   const wb = await get('xl/workbook.xml')
   const rels = await get('xl/_rels/workbook.xml.rels')
   if (!wb || !rels) throw new Error('Not an .xlsx file.')
-  const sheet = [...wb.matchAll(/<sheet [^>]*?name="([^"]+)"[^>]*?r:id="([^"]+)"/g)].find(m => unescapeXml(m[1]) === 'Data Sheet')
-  if (!sheet) throw new Error('No "Data Sheet" tab — is this a Screener export?')
-  const target = new RegExp(`Id="${sheet[2]}"[^>]*Target="([^"]+)"|Target="([^"]+)"[^>]*Id="${sheet[2]}"`).exec(rels)
-  const path = (target[1] || target[2]).replace(/^\//, '')
-  const xml = await get(path.startsWith('xl/') ? path : `xl/${path}`)
-  return sheetRows(xml, sharedStrings(await get('xl/sharedStrings.xml')))
+  const ss = sharedStrings(await get('xl/sharedStrings.xml'))
+  const out = []
+  for (const m of wb.matchAll(/<sheet [^>]*?name="([^"]+)"[^>]*?r:id="([^"]+)"/g)) {
+    const target = new RegExp(`Id="${m[2]}"[^>]*Target="([^"]+)"|Target="([^"]+)"[^>]*Id="${m[2]}"`).exec(rels)
+    if (!target) continue
+    const path = (target[1] || target[2]).replace(/^\//, '')
+    const xml = await get(path.startsWith('xl/') ? path : `xl/${path}`)
+    if (xml) out.push({ name: unescapeXml(m[1]), rows: sheetRows(xml, ss) })
+  }
+  return out
+}
+
+/** A Screener export has a "Data Sheet" tab with its META / PROFIT & LOSS blocks. */
+export function isScreenerExport(sheets) {
+  const ds = sheets.find(s => s.name === 'Data Sheet')
+  return !!ds && ds.rows.some(r => label(r[0]) === 'profit & loss')
 }
 
 // ── Data Sheet → paste text ──────────────────────────────────────────────────
@@ -134,8 +145,10 @@ const zipWith = (f, ...arrs) => arrs[0].map((_, i) => f(...arrs.map(a => a?.[i] 
  * @returns {{ company, text: { income, quarterly, balance, cashflow }, years }}
  * Each `text` entry is '' when that block is missing.
  */
-export async function screenerXlsxToPaste(arrayBuffer) {
-  const rows = await readDataSheet(arrayBuffer)
+export async function screenerXlsxToPaste(arrayBuffer, sheets = null) {
+  sheets = sheets || await readWorkbook(arrayBuffer)
+  const rows = sheets.find(s => s.name === 'Data Sheet')?.rows
+  if (!rows) throw new Error('No "Data Sheet" tab — is this a Screener export?')
   const company = rows.find(r => label(r[0]) === 'company name')?.[1] || null
   const text = { income: '', quarterly: '', balance: '', cashflow: '' }
 

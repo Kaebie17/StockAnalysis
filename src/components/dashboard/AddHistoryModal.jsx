@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { parsePastedTable, tagPastedRows } from '../../utils/pasteParser.js'
-import { screenerXlsxToPaste } from '../../utils/screenerXlsx.js'
+import { readFinancialWorkbook } from '../../utils/workbookImport.js'
+import WorkbookImport from './WorkbookImport.jsx'
 import { expandHints as expandersFor, METRICS } from '../../engine/metrics.js'
 import { parseHoldings } from '../../engine/parseHoldings.js'
 import { useApp } from '../../store/AppContext.jsx'
@@ -62,7 +63,8 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
   const [pasteText, setPasteText] = useState({ income: '', quarterly: '', balance: '', cashflow: '', holdings: '' })
   const [results, setResults] = useState(null)      // { income:{…}, …, holdings:{ok,…} }
   const [applied, setApplied] = useState(false)
-  const [xlsxNote, setXlsxNote] = useState(null)   // { ok, msg } after loading a Screener export
+  const [xlsxNote, setXlsxNote] = useState(null)   // error from reading an uploaded workbook
+  const [workbook, setWorkbook] = useState(null)   // tables found in it, previewed page by page
   // Gap fill is the safe default and always available, not just conditionally
   // shown when an overlap happens to exist — it never overwrites a field that
   // already has a value, regardless of that value's origin (auto-fetched,
@@ -100,6 +102,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
     setResults(null)
     setApplied(false)
     setXlsxNote(null)
+    setWorkbook(null)
     setPasteMode('gapFill')
     ;(async () => {
       const next = {}
@@ -114,19 +117,29 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
   if (!open) return null
   const url = screenerUrl(ticker)
 
-  // Screener's "Export to Excel" file fills the same boxes a paste would, so it
-  // gets the same preview, alias mapping and gap-fill/replace choice.
+  // Any .xlsx — Screener's export or a company's own workbook. Its tables are
+  // previewed one page each (WorkbookImport) and applied through the same
+  // onApplyAll merge as a paste.
   const loadXlsx = async (file) => {
     if (!file) return
     setXlsxNote(null)
     try {
-      const { company, text, years } = await screenerXlsxToPaste(await file.arrayBuffer())
-      setPasteText(prev => ({ ...prev, ...text }))
-      setResults(null)
-      setXlsxNote({ ok: true, msg: `Loaded ${company || file.name} (${years[0]} – ${years.at(-1)}) into the boxes below. Check it's ${ticker}, then preview and apply as usual.` })
+      setWorkbook({ ...(await readFinancialWorkbook(await file.arrayBuffer())), fileName: file.name })
     } catch (e) {
       setXlsxNote({ ok: false, msg: e?.message || 'Could not read that file.' })
     }
+  }
+  const saveOverride = async (tableKey, u, field) => {
+    await saveAliasOverride({ tableType: tableKey, normalizedLabel: u.normalizedLabel, rawLabel: u.rawLabel, field })
+    setOverrideRowsByTable(prev => ({ ...prev, [tableKey]: [...(prev[tableKey] || []).filter(r => r.normalizedLabel !== u.normalizedLabel),
+      { tableType: tableKey, normalizedLabel: u.normalizedLabel, rawLabel: u.rawLabel, field }] }))
+  }
+  const reviseOverride = async (tableKey, o, field) => {
+    if (field) await saveAliasOverride({ tableType: tableKey, normalizedLabel: o.normalizedLabel, rawLabel: o.rawLabel, field })
+    else await deleteAliasOverride({ tableType: tableKey, normalizedLabel: o.normalizedLabel })
+    setOverrideRowsByTable(prev => ({ ...prev, [tableKey]: field
+      ? (prev[tableKey] || []).map(r => (r.normalizedLabel === o.normalizedLabel ? { ...r, field } : r))
+      : (prev[tableKey] || []).filter(r => r.normalizedLabel !== o.normalizedLabel) }))
   }
   // A data-quality flag names exactly one table where the answer lives — showing
   // the other four alongside it just makes the user hunt for the one that
@@ -297,13 +310,23 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
     <Modal
       open={open}
       onClose={handleClose}
-      title={focusLabel ? `Re-paste ${focusLabel}` : 'Add more history'}
+      title={workbook && !applied ? `Import ${workbook.fileName}` : focusLabel ? `Re-paste ${focusLabel}` : 'Add more history'}
       subtitle={focusLabel
         ? 'Expand the sub-rows Screener collapses by default, then paste the table again.'
         : 'Paste any Screener tables — financials extend history, shareholding feeds Quality & Moat'}
       widthClass="sm:max-w-4xl"
     >
-        {!applied ? (
+        {!applied && workbook ? (
+          <WorkbookImport workbook={workbook} isInr={pasteScale(currency, ticker) === 1e7}
+            overridesFor={flatOverrides} savedOverridesFor={k => overrideRowsByTable[k] || []}
+            onSaveOverride={saveOverride} onReviseOverride={reviseOverride}
+            existingVal={existingVal} existingIsPasted={existingIsPasted}
+            onCancel={() => setWorkbook(null)}
+            onApply={(items, replace) => {
+              for (const it of items) onApplyAll(it.type, it.rows, { overwrite: replace })
+              setWorkbook(null); setApplied(true)
+            }} />
+        ) : !applied ? (
           <>
             {url ? (
               <a href={url} target="_blank" rel="noopener noreferrer"
@@ -322,7 +345,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
             {!focusLabel && (
               <div className="space-y-1">
                 <label className="btn-ghost text-sm w-full inline-flex items-center justify-center cursor-pointer">
-                  📄 Or upload Screener's Excel export
+                  📄 Or upload an Excel file (Screener export or the company's own)
                   <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                     className="hidden" onChange={e => { loadXlsx(e.target.files?.[0]); e.target.value = '' }} />
                 </label>

@@ -190,7 +190,7 @@ export const METRICS = {
   tax: {
     table: 'income', label: 'Tax', base: false,
     yahoo: ['taxProvision'], sec: ['IncomeTaxExpenseBenefit'],
-    screener: ['tax', 'taxpercent'],
+    screener: ['tax', 'taxpercent', 'totaltaxexpense', 'taxexpense', 'totaltaxexpenses', 'incometaxexpense'],
     expandFrom: null,
     ar: [/\btax\b/i, /provision for tax/i],
     csv: ['tax', 'taxExpense'],
@@ -200,7 +200,8 @@ export const METRICS = {
     table: 'income', label: 'Net Profit', base: true,
     yahoo: ['netIncome', 'netIncomeCommonStockholders'],
     sec: ['NetIncomeLoss', 'ProfitLoss', 'NetIncomeLossAvailableToCommonStockholdersBasic'],
-    screener: ['netprofit', 'profitaftertax', 'pat', 'netincome', 'netearnings'],
+    screener: ['netprofit', 'profitaftertax', 'pat', 'netincome', 'netearnings',
+               'profitfortheyear', 'profitfortheperiod', 'profitlossfortheyear', 'profitlossfortheperiod'],
     expandFrom: null,
     ar: [/profit (?:for the (?:year|period)|after tax)/i, /net profit/i],
     csv: ['netProfit', 'netIncome', 'pat'],
@@ -337,7 +338,7 @@ export const METRICS = {
   equityCapital: {
     table: 'balance', label: 'Equity Capital', base: true, assetClass: 'equity',
     yahoo: [], sec: [],
-    screener: ['equitycapital', 'sharecapital', 'paidupcapital'],
+    screener: ['equitycapital', 'sharecapital', 'paidupcapital', 'equitysharecapital'],
     expandFrom: null,
     ar: [/share capital/i, /equity capital/i],
     csv: ['equityCapital', 'shareCapital'],
@@ -346,7 +347,7 @@ export const METRICS = {
   reserves: {
     table: 'balance', label: 'Reserves', base: true, assetClass: 'equity',
     yahoo: [], sec: [],
-    screener: ['reserves', 'reservesandsurplus', 'retainedearnings'],
+    screener: ['reserves', 'reservesandsurplus', 'retainedearnings', 'otherequity'],
     expandFrom: null,
     ar: [/reserves and surplus/i, /retained earnings/i],
     csv: ['reserves', 'retainedEarnings'],
@@ -539,7 +540,8 @@ export const METRICS = {
     yahoo: ['capitalExpenditure', 'netPPEPurchaseAndSale', 'purchaseOfPPE'],
     sec: ['PaymentsToAcquirePropertyPlantAndEquipment', 'PaymentsToAcquireProductiveAssets'],
     // Screener hides this inside the Cash from Investing Activity breakup.
-    screener: ['fixedassetspurchased', 'purchaseoffixedassets', 'capitalexpenditure'],
+    screener: ['fixedassetspurchased', 'purchaseoffixedassets', 'capitalexpenditure',
+               'purchaseofpropertyplantandequipment', 'acquisitionofpropertyplantandequipment'],
     expandFrom: 'Cash from Investing Activity',
     ar: [/purchase of (?:property|fixed assets|plant)/i, /capital expenditure/i, /\bcapex\b/i],
     csv: ['capex', 'capitalExpenditure'],

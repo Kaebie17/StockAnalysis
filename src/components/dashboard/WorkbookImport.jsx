@@ -1,0 +1,246 @@
+import React, { useState } from 'react'
+import { parsePastedTable, tagPastedRows, SKIP_SCALE } from '../../utils/pasteParser.js'
+import { tableToText, UNITS, TYPES } from '../../utils/workbookImport.js'
+import { METRICS } from '../../engine/metrics.js'
+import AliasReconcile from './AliasReconcile.jsx'
+
+// Row keys that say which period a row is, not a figure.
+const PERIOD_KEYS = new Set(['year', 'period', 'quarterIndex', 'fiscalYear', 'fiscalYearFull', 'assumedIndianFY'])
+// One figure per statement to check the units against what the app already holds.
+const CHECK_FIELD = { income: 'revenue', balance: 'totalAssets', cashflow: 'operatingCF' }
+
+/**
+ * Paged preview for an uploaded workbook — one page per table found, then a
+ * review page. Each page shows the guessed statement type and units (both
+ * changeable), what the parser matched, rows to map, and a warning when the
+ * figures are a power of ten away from what the app already has.
+ */
+export default function WorkbookImport({
+  workbook, isInr, overridesFor, savedOverridesFor, onSaveOverride, onReviseOverride,
+  existingVal, existingIsPasted, onApply, onCancel,
+}) {
+  const { tables } = workbook
+  const [page, setPage] = useState(0)                 // tables.length = review page
+  const [settings, setSettings] = useState(() =>
+    Object.fromEntries(tables.map(t => [t.id, { type: t.type, unit: t.unit || 'crore' }])))
+  const [ignored, setIgnored] = useState({})          // table id -> Set of normalized labels
+  const [mode, setMode] = useState('gapFill')
+
+  const display = isInr ? { value: 1e7, label: '₹ Cr' } : { value: 1e6, label: 'million' }
+  const set = (id, patch) => setSettings(prev => ({ ...prev, [id]: { ...prev[id], ...patch } }))
+
+  const parsed = Object.fromEntries(tables.map(t => {
+    const { type, unit } = settings[t.id]
+    if (type === 'skip') return [t.id, null]
+    const r = parsePastedTable(t.fixedText || tableToText(t), type, { overrides: overridesFor(type) })
+    const skip = ignored[t.id] || new Set()
+    const unmatched = (r.unmatched || []).filter(u => !skip.has(u.normalizedLabel))
+    const scale = UNITS[unit]?.value ?? 1
+    // Median ratio of this sheet's figure to the app's own, over overlapping periods.
+    const f = CHECK_FIELD[type]
+    const ratios = f ? (r.rows || []).map(row => {
+      const ex = existingVal(type, row.year, f)
+      return row[f] != null && ex ? Math.abs((row[f] * scale) / ex) : null
+    }).filter(x => x > 0).sort((a, b) => a - b) : []
+    const ratio = ratios.length ? ratios[Math.floor(ratios.length / 2)] : null
+    return [t.id, { ...r, unmatched, scale, ratio }]
+  }))
+
+  const included = tables.filter(t => settings[t.id].type !== 'skip' && parsed[t.id]?.matchedCount > 0)
+  const dupes = Object.entries(included.reduce((acc, t) => ({ ...acc, [settings[t.id].type]: (acc[settings[t.id].type] || 0) + 1 }), {}))
+    .filter(([, n]) => n > 1).map(([type]) => TYPES[type])
+
+  const apply = () => {
+    if (mode === 'replace' && !window.confirm(
+      'Replace mode will overwrite every matching field with this workbook\'s values — including anything corrected by hand. This can\'t be undone. Continue?'
+    )) return
+    onApply(included.map(t => ({
+      type: settings[t.id].type,
+      rows: tagPastedRows(parsed[t.id].rows, settings[t.id].type, { scale: parsed[t.id].scale }),
+    })), mode === 'replace')
+  }
+
+  const steps = (
+    <div className="flex items-center gap-1.5 flex-wrap">
+      {tables.map((t, i) => (
+        <button key={t.id} onClick={() => setPage(i)} title={`${t.sheet}${t.title ? ` — ${t.title}` : ''}`}
+          className={`h-2 rounded-full transition-all ${i === page ? 'w-6 bg-accent' : 'w-2 ' + (settings[t.id].type === 'skip' ? 'bg-navy-700' : 'bg-slate-500')}`} />
+      ))}
+      <button onClick={() => setPage(tables.length)} title="Review and apply"
+        className={`h-2 rounded-full transition-all ${page === tables.length ? 'w-6 bg-accent' : 'w-2 bg-bull/60'}`} />
+      <span className="text-[11px] text-slate-500 ml-1">
+        {page < tables.length ? `Table ${page + 1} of ${tables.length}` : 'Review'}
+      </span>
+    </div>
+  )
+
+  const nav = (
+    <div className="flex gap-2 pt-1">
+      <button onClick={() => (page === 0 ? onCancel() : setPage(page - 1))} className="btn-ghost text-sm flex-1">
+        {page === 0 ? '✕ Cancel' : '← Back'}
+      </button>
+      {page < tables.length
+        ? <button onClick={() => setPage(page + 1)} className="btn-primary text-sm flex-1">
+            {page === tables.length - 1 ? 'Review →' : 'Next table →'}
+          </button>
+        : <button onClick={apply} disabled={!included.length || dupes.length > 0}
+            className="btn-primary text-sm flex-1 disabled:opacity-40 disabled:cursor-not-allowed">
+            Apply {included.length} table{included.length === 1 ? '' : 's'}
+          </button>}
+    </div>
+  )
+
+  // ── Review page ────────────────────────────────────────────────────────────
+  if (page === tables.length) {
+    return (
+      <div className="space-y-3">
+        {steps}
+        <div className="text-xs text-slate-400">
+          {workbook.company ? <>From <span className="text-slate-200">{workbook.company}</span>. </> : null}
+          {workbook.ignored > 0 && `${workbook.ignored} other table${workbook.ignored === 1 ? '' : 's'} had no recognisable rows and ${workbook.ignored === 1 ? 'is' : 'are'} left out.`}
+        </div>
+        <div className="space-y-1.5">
+          {tables.map((t, i) => {
+            const s = settings[t.id], r = parsed[t.id]
+            const on = s.type !== 'skip' && r?.matchedCount > 0
+            return (
+              <button key={t.id} onClick={() => setPage(i)}
+                className="w-full text-left rounded-lg bg-navy-800/40 hover:bg-navy-800 px-3 py-2 text-xs flex items-center gap-2">
+                <span className={on ? 'text-bull' : 'text-slate-600'}>{on ? '✓' : '—'}</span>
+                <span className="flex-1 min-w-0 truncate text-slate-300">
+                  {t.sheet}{t.title ? ` · ${t.title}` : ''}{t.basis ? ` · ${t.basis}` : ''}
+                </span>
+                <span className="text-slate-400 shrink-0">
+                  {on ? `${TYPES[s.type]} · ${r.matchedCount} rows · ${UNITS[s.unit].label}` : "not imported"}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+        {dupes.length > 0 && (
+          <p className="text-xs text-bear">
+            More than one table is set to {dupes.join(', ')}. Set all but one to "Don't import".
+          </p>
+        )}
+        <div className="rounded-lg bg-navy-800/40 px-3 py-2 space-y-1.5">
+          <div className="flex gap-3">
+            {[['gapFill', 'Gap fill'], ['replace', 'Replace']].map(([m, lbl]) => (
+              <label key={m} className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                <input type="radio" name="wbMode" checked={mode === m} onChange={() => setMode(m)} />
+                {lbl}
+              </label>
+            ))}
+          </div>
+          <p className="text-[11px] text-slate-500">
+            {mode === 'replace'
+              ? 'Replace overwrites matching fields with this workbook\'s values, including anything corrected by hand.'
+              : 'Gap fill only adds values where nothing exists yet, or where the existing value didn\'t come from a paste or import.'}
+          </p>
+        </div>
+        {nav}
+      </div>
+    )
+  }
+
+  // ── One table per page ─────────────────────────────────────────────────────
+  const t = tables[page]
+  const s = settings[t.id]
+  const r = parsed[t.id]
+  const fields = r ? [...new Set(r.rows.flatMap(row => Object.keys(row)))].filter(k => !PERIOD_KEYS.has(k) && r.rows.some(row => row[k] != null)) : []
+  const shown = v => (v == null ? null : v)
+  const unitsOff = r?.ratio != null && (r.ratio > 5 || r.ratio < 0.2)
+  const offBy = unitsOff ? Math.round(Math.log10(r.ratio)) : 0
+
+  return (
+    <div className="space-y-3">
+      {steps}
+      <div className="text-xs">
+        <div className="text-slate-200 font-medium">{t.title || t.sheet}</div>
+        <div className="text-slate-500">
+          Sheet "{t.sheet}"{t.basis ? ` · ${t.basis}` : ''}
+          {t.periods ? ` · ${t.periods.length} periods` : ''}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <label className="text-[11px] text-slate-400 space-y-1">
+          <span>This table is</span>
+          <select value={s.type} onChange={e => set(t.id, { type: e.target.value })}
+            className="input-field text-xs bg-navy-900 w-full">
+            {Object.entries(TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+        </label>
+        <label className="text-[11px] text-slate-400 space-y-1">
+          <span>Figures are in</span>
+          <select value={s.unit} onChange={e => set(t.id, { unit: e.target.value })}
+            disabled={!!t.fixedText} className="input-field text-xs bg-navy-900 w-full disabled:opacity-60">
+            {Object.entries(UNITS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+          </select>
+        </label>
+      </div>
+      <p className={`text-[11px] ${t.unit ? 'text-slate-500' : 'text-neutral'}`}>
+        {t.unit ? `Units read from the sheet: "${t.unitText}".` : 'The sheet doesn\'t say its units — check before applying.'}
+        {' '}EPS and % rows are never scaled.
+      </p>
+
+      {t.autoSkipped && s.type === 'skip' && (
+        <p className="text-[11px] text-slate-500">Set to "Don't import" because another table of the same kind was found{t.basis === 'standalone' ? ' (the consolidated one is used)' : ''}. Change the type to use this one instead.</p>
+      )}
+      {unitsOff && (
+        <p className="text-xs rounded-lg border border-bear/40 bg-bear/10 px-2.5 py-1.5 text-bear">
+          These figures are about {10 ** Math.abs(offBy)}× {offBy > 0 ? 'larger' : 'smaller'} than what the app already has for the same years — the units are probably wrong.
+        </p>
+      )}
+      {r?.warnings?.length > 0 && <p className="text-[11px] text-neutral">{r.warnings.join(' ')}</p>}
+
+      {r && (
+        <AliasReconcile tableType={s.type} unmatched={r.unmatched}
+          onMap={(u, field) => field
+            ? onSaveOverride(s.type, u, field)
+            : setIgnored(prev => ({ ...prev, [t.id]: new Set([...(prev[t.id] || []), u.normalizedLabel]) }))}
+          savedOverrides={savedOverridesFor(s.type)} onRevise={(o, field) => onReviseOverride(s.type, o, field)} />
+      )}
+
+      {s.type === 'skip' ? (
+        <p className="text-xs text-slate-500">Not imported. {t.rows ? `${t.rows.length} rows in this table.` : ''}</p>
+      ) : !fields.length ? (
+        <p className="text-xs text-neutral">No rows in this table match a field the app uses{r?.unmatched?.length ? ' — map them above, or set it to "Don\'t import"' : ''}.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-max min-w-full text-xs">
+            <thead><tr className="border-b border-navy-700">
+              <th className="text-left py-1 text-slate-500 sticky left-0 bg-navy-900 pr-2 min-w-[11rem]">Field ({display.label})</th>
+              {r.rows.map(row => <th key={row.year} className="text-right py-1 text-slate-500 px-2 whitespace-nowrap">{row.year}</th>)}
+            </tr></thead>
+            <tbody>
+              {fields.map(f => (
+                <tr key={f} className="border-b border-navy-800/50">
+                  <td className="py-1 text-slate-300 sticky left-0 bg-navy-900 pr-2">{METRICS[f]?.label || f}</td>
+                  {r.rows.map((row, i) => {
+                    const v = shown(row[f])
+                    const abs = v == null ? null : (SKIP_SCALE.has(f) ? v : v * r.scale)
+                    const ex = existingVal(s.type, row.year, f)
+                    const kept = ex != null && mode !== 'replace' && existingIsPasted(s.type, row.year, f)
+                    const replacing = ex != null && !kept && abs != null && Math.abs(ex - abs) > Math.abs(ex) * 1e-6
+                    const out = abs == null ? null : (SKIP_SCALE.has(f) ? abs : abs / display.value)
+                    return (
+                      <td key={i} className="text-right py-1 px-2 font-mono whitespace-nowrap"
+                        title={ex != null ? `App has ${(SKIP_SCALE.has(f) ? ex : ex / display.value).toLocaleString('en-IN', { maximumFractionDigits: 2 })}${kept ? ' (from an earlier paste — kept under Gap fill)' : ''}` : ''}>
+                        {out == null ? <span className="text-slate-600">—</span>
+                          : <span className={kept ? 'text-slate-600 line-through' : replacing ? 'text-accent' : 'text-white'}>
+                              {out.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                            </span>}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="text-[10px] text-slate-600 mt-1">White = new · accent = replaces a different value · struck through = kept (Gap fill keeps earlier pastes).</p>
+        </div>
+      )}
+      {nav}
+    </div>
+  )
+}
