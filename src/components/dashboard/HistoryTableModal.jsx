@@ -122,7 +122,6 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   // Formulas tab open with that field's own assignment editor already open,
   // instead of just landing on an undifferentiated list.
   const [focusField, setFocusField] = useState(null)
-  const [showOther, setShowOther] = useState(false)
   const [showUnplaced, setShowUnplaced] = useState(false)
   const [addHistoryOpen, setAddHistoryOpen] = useState(false)
   const [aiState, setAiState] = useState(null)        // { busy } | { note } after "Place with AI"
@@ -241,7 +240,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   // MERGE_CUSTOM_FIELDS already sums/strips by key generically either way.
   const mergeCandidates = [
     ...shownTrackedKeys.map(k => ({ key: k, label: METRICS[k]?.label || k, table })),
-    ...lineFields.map(f => ({ key: f.key, label: `${f.label} (${sectionLabel(f.section)})`, table: f.table })),
+    ...lineFields.filter(f => f.section !== OTHER).map(f => ({ key: f.key, label: `${f.label} (${sectionLabel(f.section)})`, table: f.table })),
     ...customFields.map(f => ({ key: f.key, label: f.label, table: f.table })),
   ]
 
@@ -448,15 +447,11 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
           consumers={consumersOf(data, field)} table={table}
           onDropAssignment={payload => handleDropAssignment(payload, field, label)}
           onDropLine={onLineDrop(field)} dropSection={field} fromLines={history.some(r => r?.[field]?.status === 'fromLines')}
+          div={div} reportedValueFor={y => committedFor(y, field)} excerptField={`${field}${NORM_SUFFIX}`}
+          adjustedText={y => { const t = cellText(y, `${field}${NORM_SUFFIX}`); return t && t !== cellText(y, field) ? t : null }}
         />
         {renderChecks(field)}
         {lines.map(f => renderLine(f, depth + 1))}
-        <EditableRow label={`${label} (Normalized)`} field={`${field}${NORM_SUFFIX}`} years={years} indent={depth}
-          cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
-          commitCell={commitCell} cellKey={cellKey} muted
-          focused={focusField === field}
-          div={div} reportedValueFor={y => committedFor(y, field)}
-        />
         {(computedRowsByAnchor[field] || []).map(renderComputedRow)}
         {kids.map(c => renderItem(c, depth + 1))}
       </React.Fragment>
@@ -467,7 +462,6 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
 
   const reviewCount = learnedEntries().filter(e => e.status === 'auto').length
   const unplacedLines = linesBySection.__unplaced || []
-  const otherLines = linesBySection[OTHER] || []
   const runAi = async () => {
     setAiState({ busy: true })
     const r = await aiPlaceUnplaced({ data, table, ticker: data?.ticker || state?.ticker, userKey: getAiKey() })
@@ -563,19 +557,13 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
                     focused={focusField === f.key}
                     consumers={consumersOf(data, f.key)} table={table}
                     onDropAssignment={payload => handleDropAssignment(payload, f.key, f.label)}
-                  />
-                  <EditableRow label={`${f.label} (Normalized)`} field={`${f.key}${NORM_SUFFIX}`} years={years}
-                    cellText={cellText} isDirty={isDirty} editingKey={editingKey} setEditingKey={setEditingKey}
-                    commitCell={commitCell} cellKey={cellKey} muted
-                    focused={focusField === f.key}
-                    div={div} reportedValueFor={y => committedFor(y, f.key)}
+                    div={div} reportedValueFor={y => committedFor(y, f.key)} excerptField={`${f.key}${NORM_SUFFIX}`}
+                    adjustedText={y => { const t = cellText(y, `${f.key}${NORM_SUFFIX}`); return t && t !== cellText(y, f.key) ? t : null }}
                   />
                   {(computedRowsByAnchor[f.key] || []).map(renderComputedRow)}
                 </React.Fragment>
               ))}
               {leftoverComputedRows.map(renderComputedRow)}
-              {otherLines.length > 0 && groupHeader(OTHER, `Not used in calculations (${otherLines.length})`, null, !showOther, () => setShowOther(v => !v))}
-              {showOther && otherLines.map(renderLine)}
               {unplacedLines.length > 0 && groupHeader(null, `Unplaced (${unplacedLines.length})`, (
                 <span className="ml-2 inline-flex flex-wrap items-center gap-2">
                   <span className="text-[11px] text-slate-500">drag a line onto its item (on a phone: press and hold, then drag), or</span>
@@ -651,7 +639,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   )
 }
 
-function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEditingKey, commitCell, cellKey, onRemove, assignmentNote, onNavigate, muted, focused, div, reportedValueFor, consumers, table, onDropAssignment, indent, dragLine, onDropLine, dropSection, onTouchDropLine, fromLines, bold }) {
+function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEditingKey, commitCell, cellKey, onRemove, assignmentNote, onNavigate, muted, focused, div, reportedValueFor, consumers, table, onDropAssignment, indent, dragLine, onDropLine, dropSection, onTouchDropLine, fromLines, bold, excerptField, adjustedText }) {
   const touchRef = useTouchLineDrag(dragLine, onTouchDropLine)
   const [showPaste, setShowPaste] = useState(false)
   const [pasteText, setPasteText] = useState('')
@@ -690,7 +678,7 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
         const edit = proposalToEdit(proposal, reported)
         if (edit?.newValue != null) {
           const display = SKIP_SCALE.has(field) ? edit.newValue : edit.newValue / (div || 1)
-          commitCell(proposal.year, field, String(Math.round(display * 100) / 100))
+          commitCell(proposal.year, excerptField || field, String(Math.round(display * 100) / 100))
           setPasteText('')
           setPasteWarning(`Staged FY${proposal.year} from the excerpt (${proposal.mode}${proposal.mode === 'percent' ? ` ${proposal.percent}%` : ''}) — review the figure, then click Save changes to commit.`)
           return
@@ -792,6 +780,9 @@ function EditableRow({ label, field, years, cellText, isDirty, editingKey, setEd
                 title={dirty ? 'Unsaved edit — click to change' : 'Click to edit'}>
                 {text || '—'}
               </button>
+            )}
+            {!editing && adjustedText?.(y) && (
+              <div className="px-1.5 -mt-1 text-[10px] font-mono text-neutral" title="Adjusted (normalized) figure — formulas use this">adj {adjustedText(y)}</div>
             )}
           </td>
         )

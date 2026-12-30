@@ -3,7 +3,7 @@ import { useApp } from '../../store/AppContext.jsx'
 import { useEstimate } from '../../store/useEstimate.js'
 import { METRICS } from '../../engine/metrics.js'
 import { SKIP_SCALE } from '../../utils/pasteParser.js'
-import { metricsTable, sectionLabel, placementNote } from '../../engine/sections.js'
+import { OTHER, metricsTable, sectionLabel, placementNote } from '../../engine/sections.js'
 import { getTickerSnapshot, saveTickerSnapshot } from '../../utils/db.js'
 
 /**
@@ -87,10 +87,10 @@ export default function ChangeNotice() {
     const moved = [], added = [], removed = []
     for (const [key, l] of Object.entries(stable.lines)) {
       const p = prev.lines?.[key]
-      if (!p) added.push(l)
+      if (!p) { if (l.section !== OTHER) added.push(l) }
       else if (p.section !== l.section) moved.push({ key, ...l, from: p.section })
     }
-    for (const [key, l] of Object.entries(prev.lines || {})) if (!stable.lines[key]) removed.push(l)
+    for (const [key, l] of Object.entries(prev.lines || {})) if (!stable.lines[key] && l.section !== OTHER) removed.push(l)
     const est = ['appTarget', 'justified'].map(k => ({ k, a: prev.est?.[k], b: stable.est?.[k] }))
       .filter(e => e.a != null && e.b != null && Math.abs(e.b - e.a) > Math.abs(e.a) * 0.005)
     return { fig, moved, added, removed, est }

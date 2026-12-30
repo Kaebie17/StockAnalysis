@@ -55,7 +55,7 @@ const BUILTIN_PARTS = {
       ['Change in inventory', -1]],
     expenses: ['Employee benefits expense', 'Employee benefit expense', 'Employee benefits expenses', 'Employee cost',
       'Employee costs', 'Power and fuel', 'Other mfr. exp', 'Other manufacturing expenses', 'Manufacturing cost',
-      'Selling and admin', 'Selling and administration expenses', 'Other expenses'],
+      'Selling and admin', 'Selling and administration expenses', 'Other expenses', 'Other cost'],
     revenue: ['Sale of products', 'Sale of goods', 'Sale of services', 'Income from services',
       'Other operating revenue', 'Other operating revenues', 'Other operating income',
       'Revenue from contracts with customers', 'Contract revenue', 'Export sales', 'Domestic sales'],
@@ -227,10 +227,18 @@ const CHILD_PARTS = { expenses: ['cogs'] }
 // items listed under it. Anything not listed follows in metrics.js order.
 const LAYOUT = {
   income: [
-    ['revenue'], ['otherIncome'], ['expenses', ['cogs', 'grossProfit']], ['ebitda'], ['operatingProfit', ['ebit']],
+    ['revenue'], ['otherIncome'], ['expenses', ['cogs']], ['grossProfit'], ['ebitda'], ['operatingProfit', ['ebit']],
     ['interest'], ['depreciation'], ['exceptionalItems'], ['profitBeforeTax'], ['tax'],
     ['netProfit', ['exceptionalItemsAT', 'profitExclExceptional', 'profitForEPS', 'profitForPE', 'profitFromAssociates', 'minorityInterest']],
     ['eps'], ['dividendPayout'],
+  ],
+  balance: [
+    ['totalEquity', ['equityCapital', 'reserves']], ['totalDebt'],
+    ['currentLiabilities', ['tradePayables', 'advanceFromCustomers']],
+    ['fixedAssets'], ['currentAssets', ['tradeReceivables', 'inventories', 'cash']], ['totalAssets'],
+  ],
+  cashflow: [
+    ['operatingCF', ['changeInWC']], ['investingCF', ['capex']], ['financingCF'], ['freeCashFlow'],
   ],
 }
 /** [{ key, children: [key] }] for one statement's data table. */
@@ -326,6 +334,23 @@ export function placeLines(lines, tableType) {
     })
   })
   return out
+}
+
+// Screener's expanded expense rows come as % of sales ("Employee Cost %").
+// A % row the repository places in a section becomes its amount
+// (sales × % / 100) under the label without the %; the % row itself is not kept.
+function pctToAmounts(parsed, tableType) {
+  if (metricsTable(tableType) !== 'income') return parsed.lines || []
+  const sales = Object.fromEntries((parsed.rows || []).map(r => [r.year, r.revenue]))
+  return (parsed.lines || []).map(ln => {
+    if (!ln.isPct || ln.matchedField || !Object.keys(ln.values || {}).length) return ln
+    const r = repoLookup('income', ln.normalizedLabel)
+    if (!r || r.section === OTHER) return ln
+    const values = {}
+    for (const [y, v] of Object.entries(ln.values)) if (sales[y] != null) values[y] = sales[y] * v / 100
+    if (!Object.keys(values).length) return ln
+    return { ...ln, rawLabel: ln.rawLabel.replace(/\s*%\s*$/, '').trim(), values, isPct: false }
+  })
 }
 
 /** Counts for an import preview. */
@@ -482,7 +507,7 @@ export function placementNote(f) {
 /** Parse a pasted/converted table and place its filing lines. */
 export function readTable(text, tableType) {
   const parsed = parsePastedTable(text, tableType, { parts: partLabels(tableType) })
-  const lineItems = parsed.rejected ? [] : placeLines(parsed.lines || [], tableType)
+  const lineItems = parsed.rejected ? [] : placeLines(pctToAmounts(parsed, tableType), tableType)
   return { ...parsed, lineItems, placement: placementSummary(lineItems) }
 }
 
