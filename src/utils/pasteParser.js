@@ -151,6 +151,17 @@ function detectYearHeader(lines, isQuarterly = false, minKeepers = 2) {
     if (keepers.length >= minKeepers) {                   // a real period header row
       headerIdx = i
       colKinds = cand
+      // Screener's annual balance sheet ends with the latest half-year
+      // ("Mar 2015 … Mar 2026, Sep 2026"). That one interim column is dropped
+      // like TTM, instead of the whole table being read as quarterly.
+      const head = new Set(colMonths.slice(0, -1).filter(Boolean))
+      const last = colMonths[colMonths.length - 1]
+      if (!isQuarterly && colMonths.length >= 3 && head.size === 1 && last && !head.has(last)) {
+        let idx = -1
+        cand.forEach((k, j) => { if (k && k !== 'TTM') idx = j })
+        colKinds = cand.map((k, j) => (j === idx ? 'TTM' : k))
+        colMonths = colMonths.slice(0, -1)
+      }
       break
     }
   }

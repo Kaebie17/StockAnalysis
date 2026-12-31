@@ -79,7 +79,7 @@ const BUILTIN_PARTS = {
     totalDebt: ['Long term borrowings', 'Short term borrowings', 'Non-current borrowings', 'Current borrowings',
       'Borrowings (non-current)', 'Borrowings (current)', 'Current maturities of long-term debt',
       'Current maturities of long term borrowings', 'Lease liabilities', 'Non-current lease liabilities',
-      'Current lease liabilities', 'Other borrowings', 'Debentures', 'Term loans', 'Working capital loans', 'Commercial paper'],
+      'Current lease liabilities', 'Other borrowings', 'Preference capital', 'Preference share capital', 'Debentures', 'Term loans', 'Working capital loans', 'Commercial paper'],
     cash: ['Cash on hand', 'Balances with banks', 'Balances with banks in current accounts', 'Cheques, drafts on hand',
       'Bank balances other than cash and cash equivalents', 'Other bank balances'],
     tradeReceivables: ['Trade receivables considered good - secured', 'Trade receivables considered good - unsecured',
@@ -124,7 +124,7 @@ const BUILTIN_OTHER = {
     'Land', 'Building', 'Buildings', 'Plant and machinery', 'Plant machinery', 'Equipments', 'Computers',
     'Furniture n fittings', 'Furniture and fixtures', 'Vehicles', 'Office equipment', 'Gross block',
     'Accumulated depreciation', 'Other fixed assets', 'Loans n advances', 'Other asset items', 'Other liability items',
-    'Preference capital', 'Face value', 'No. of equity shares', 'New bonus shares'],
+    'Face value', 'No. of equity shares', 'New bonus shares'],
   cashflow: ['Net cash flow', 'Net increase/(decrease) in cash and cash equivalents', 'Net increase in cash and cash equivalents',
     'Proceeds from sale of property, plant and equipment', 'Fixed assets sold', 'Investments purchased', 'Investments sold',
     'Interest received', 'Dividends received', 'Dividend received', 'Profit from operations', 'Receivables', 'Inventory',
@@ -132,7 +132,10 @@ const BUILTIN_OTHER = {
     'Proceeds from borrowings', 'Repayment of borrowings', 'Proceeds from shares', 'Other financing items',
     'Other investing items', 'Cash and cash equivalents at the beginning of the year',
     'Cash and cash equivalents at the end of the year', 'Income taxes paid', 'Income tax paid',
-    'Repayment of lease liabilities', 'Payment of lease liabilities', 'Acquisition of companies', 'Shares acquired'],
+    'Repayment of lease liabilities', 'Payment of lease liabilities', 'Acquisition of companies', 'Shares acquired',
+    // Screener's expanded cash flow
+    'Profit before tax', 'Depreciation', 'Interest', 'Provisions', 'Other adjustments', 'Invest in subsidiaries',
+    'Redemp n Canc of Shares', 'Inter corporate deposits', 'Proceeds from deposits', 'CFO/EBITDA'],
 }
 
 const BUILTIN = {}   // table → Map(normalizedLabel → { section, sign, rawLabel })
@@ -329,6 +332,7 @@ export function placeLines(lines, tableType) {
       section: placed?.section ?? UNPLACED, role: placed?.role || 'part', sign: placed?.sign ?? 1,
       placedBy: placed?.placedBy || null, via: placed?.via || null, fixedSection: !!placed?.fixed,
       unscaled: !!(ln.isPct || isPerShare(ln.rawLabel) || SKIP_SCALE.has(norm)),
+      approx: !!ln.approx,   // worked out from a rounded % of sales
       values: ln.values,
       context: { above: labelAt(i - 1), below: labelAt(i + 1), heading: heading?.label || null },
     })
@@ -349,7 +353,7 @@ function pctToAmounts(parsed, tableType) {
     const values = {}
     for (const [y, v] of Object.entries(ln.values)) if (sales[y] != null) values[y] = sales[y] * v / 100
     if (!Object.keys(values).length) return ln
-    return { ...ln, rawLabel: ln.rawLabel.replace(/\s*%\s*$/, '').trim(), values, isPct: false }
+    return { ...ln, rawLabel: ln.rawLabel.replace(/\s*%[\s%+-]*$/, '').trim(), values, isPct: false, approx: true }
   })
 }
 
@@ -470,7 +474,10 @@ export function sectionChecks(data, tableType) {
       const sum = parts.reduce((s, p) => s + p.sign * p.value, 0)
       const ref = val(cur)
       const s = METRICS[section]?.alwaysPositive ? Math.abs(sum) : sum
-      if (Math.abs(s - ref) > Math.max(Math.abs(ref) * 0.01, div * 0.6)) {
+      // Lines from a whole-number % of sales can each be off by half a percent.
+      const approx = mine.filter(f => f.approx && val(row[f.key]) != null).length
+      const pctSlack = approx ? 0.005 * Math.abs(val(row.revenue) || 0) * (approx + (CHILD_PARTS[section]?.length || 0)) : 0
+      if (Math.abs(s - ref) > Math.max(Math.abs(ref) * 0.01, div * 0.6, pctSlack)) {
         ;(out[section] ||= []).push({ year: row.year, kind: 'mismatch',
           message: `${row.year}: lines add to ${fmt(s)}, item shows ${fmt(ref)} ${unit} — a line may be missing or misplaced` })
       }
