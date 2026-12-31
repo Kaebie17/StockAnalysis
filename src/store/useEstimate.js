@@ -251,7 +251,7 @@ export function useEstimate(state, opts = {}) {
     guidedGrowth: guidedGrowthOf(state),
     guidedMargin: guidedMarginOf(state),
     guidanceFiscalYear: state.guidance?.revenueGuidance?.fiscalYear || null,
-    guidanceExpired: state.guidance?.revenueGuidance?.status === 'resolved',
+    guidanceExpired: ['resolved', 'withdrawn'].includes(state.guidance?.revenueGuidance?.status),
     // No growthWindowYears here — resolveGrowthBasis (estimate.js) reads
     // ratioResult.ratios.revCagr directly, which is already computed from
     // the shared, global growth window (AppContext's growthWindowYears via
@@ -534,7 +534,7 @@ export function activeOverrides(revisions = []) {
 
 function guidedGrowthOf(state) {
   const g = state?.guidance?.revenueGuidance
-  if (g && g.status !== 'resolved' && g.unit === 'growthPct' && g.value != null) return g.value / 100
+  if (g && g.status !== 'resolved' && g.status !== 'withdrawn' && g.unit === 'growthPct' && g.value != null) return g.value / 100
   const n = state?.assumptions?.nearTermGrowth
   return (n != null && isFinite(n)) ? n : null
 }
@@ -548,6 +548,6 @@ function cagrOf(state) {
 
 function guidedMarginOf(state) {
   const m = state?.guidance?.marginGuidance
-  if (m && m.status !== 'resolved' && m.value != null) return m.value / 100
+  if (m && m.status !== 'resolved' && m.status !== 'withdrawn' && m.value != null) return m.value / 100
   return null
 }

@@ -318,7 +318,7 @@ function trig(id, side, state, title, detail) {
 
 function guidedGrowthPct(ctx) {
   const g = ctx.guidance?.revenueGuidance
-  if (g && g.status !== 'resolved' && g.unit === 'growthPct' && g.value != null) return g.value
+  if (g && g.status !== 'resolved' && g.status !== 'withdrawn' && g.unit === 'growthPct' && g.value != null) return g.value
   if (ctx.estimate?.growthSource === 'guidance') return ctx.estimate.growthPct
   return null
 }

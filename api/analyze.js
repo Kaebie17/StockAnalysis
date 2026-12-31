@@ -81,6 +81,62 @@ async function placeLines(req, res, key, MODEL) {
   }
 }
 
+// A document the user hands over (concall, results note, article), read on
+// their click into facts the estimate already knows how to price.
+const DOC_SYSTEM = `You read a document about one listed company (an earnings-call transcript, a results note, an article) and pull out ONLY statements that change how its future should be estimated. You are given the company, its currency, its last reported fiscal year and that year's revenue.
+
+Return JSON: {"facts": [...], "withdrawn": [...], "notes": [...]}
+
+"facts" — statements with a stated number, each one of these types, with these fields (omit a field the text does not state; never estimate one):
+- growth_guidance: {"mode":"target"|"growth", "targetRevenue": number, "growthPct": number, "fiscalYear":"FY28", "speaker":"management"|"third-party", "scope":"company"|"segment"|"macro", "segmentName": string}
+  "target" when a revenue figure is given, "growth" when a % is given. Revenue in the given unit (crore for INR, million otherwise).
+- margin_guidance: {"targetPct": number, "marginKind":"net"|"operating"|"gross", "fiscalYear":"FY28", "speaker", "scope"} — EBITDA or operating margin is "operating". A range: use its midpoint.
+- contract: {"value": number, "years": number, "direction":"won"|"lost", "incremental":"new"|"replacing"} — a single order or contract only. An order book or backlog is NOT a contract: put it in notes.
+- capacity: {"addedPct": number, "utilisation": number, "years": number}
+- capex: {"amount": number, "yearsToLive": number}
+- subsidy: {"amount": number, "years": number}
+- input_cost: {"changePct": number, "shareOfCost": number} — only a lasting cost change, not a one-quarter hit.
+- segment_loss: {"segmentPct": number} — a business line stopped or barred.
+- nim_change: {"bps": number} — lenders only.
+
+"withdrawn" — earlier guidance that management says will now be missed or is dropped: {"metric":"revenue"|"margin", "fiscalYear":"FY27", "was": "75% growth, 20-22% EBITDA"}
+
+"notes" — what matters for the estimate but carries no lever above: order book and visibility, one-off or temporary effects on a quarter, working-capital targets, mix shifts, consolidation of a subsidiary, listings, new products, competition and pricing. {"topic": short, "text": one or two sentences with the numbers stated, "kind":"visibility"|"temporary"|"working_capital"|"structure"|"product"|"competition"|"other"}
+
+Every item also carries "quote": the sentence(s) it came from, copied from the document.
+
+Rules: a number goes in only if the document states it. One item per distinct statement; do not repeat a fact under two types. Ignore share-price talk and anything not about this company's business. Return only the JSON.`
+
+async function readDoc(req, res, key, MODEL) {
+  const p = req.body?.payload || {}
+  if (!p.text || typeof p.text !== 'string') { res.status(200).json({ result: null, error: 'missing_input' }); return }
+  const head = { company: p.company || null, currency: p.currency || 'INR', sectorType: p.sectorType || null,
+    lastFiscalYear: p.lastFiscalYear || null, lastRevenue: p.lastRevenue ?? null, unit: p.unit || 'crore' }
+  try {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: DOC_SYSTEM }] },
+        contents: [{ role: 'user', parts: [{ text: `${JSON.stringify(head)}\n\nDOCUMENT:\n${p.text.slice(0, 120000)}` }] }],
+        generationConfig: { temperature: 0, responseMimeType: 'application/json', ...thinkingConfigFor(MODEL, 4096) },
+      }),
+    })
+    const data = await r.json()
+    if (!r.ok) {
+      console.warn('[readDoc] gemini error', r.status, geminiErrorDetail(data, r.status))
+      res.status(200).json({ result: null, error: `gemini ${r.status}`, detail: data?.error?.message || null }); return
+    }
+    const text = (data?.candidates?.[0]?.content?.parts || []).map(x => x?.text || '').join('').trim()
+    let result = null
+    try { result = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, '')) } catch { /* below */ }
+    if (!result || typeof result !== 'object') { res.status(200).json({ result: null, error: 'bad_reply', detail: text.slice(0, 200) }); return }
+    res.status(200).json({ result })
+  } catch (e) {
+    res.status(200).json({ result: null, error: String(e?.message || e) })
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') { res.status(405).json({ text: null }); return }
   if (req.body?.task === 'placeLines') {
@@ -88,6 +144,12 @@ export default async function handler(req, res) {
     if (!rateLimit(req, res, { max: 20, windowMs: 60_000, keyPrefix: 'placeLines' })) return
     if (!req.body?.userKey) { res.status(200).json({ placements: null, error: 'no_key' }); return }
     return placeLines(req, res, req.body.userKey, req.body?.model || DEFAULT_MODEL)
+  }
+  if (req.body?.task === 'readDoc') {
+    if (!checkOrigin(req, res)) return
+    if (!rateLimit(req, res, { max: 10, windowMs: 60_000, keyPrefix: 'readDoc' })) return
+    if (!req.body?.userKey) { res.status(200).json({ result: null, error: 'no_key' }); return }
+    return readDoc(req, res, req.body.userKey, req.body?.model || DEFAULT_MODEL)
   }
   // BYOK, strictly — no server-owned key fallback. Never logged.
   const key = req.body?.userKey

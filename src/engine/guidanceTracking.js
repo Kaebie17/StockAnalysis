@@ -235,7 +235,8 @@ function normalizedWeights(seasonality, quartersInYear) {
 /** Live guidance only — a resolved or expired guide is not a yardstick. */
 export function activeGuidance(guidance) {
   const g = guidance?.revenueGuidance
-  if (!g || g.status === 'resolved') return null
+  // 'withdrawn': management said it will be missed or dropped it (a document read).
+  if (!g || g.status === 'resolved' || g.status === 'withdrawn') return null
   if (g.value == null || !isFinite(g.value)) return null
   return g
 }

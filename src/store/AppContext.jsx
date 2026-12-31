@@ -60,6 +60,8 @@ const initial = {
   assumptions: {}, meAssumptions: {}, scoreWeights: {},
   // Qualitative / governance inputs (Block 5)
   holdingsData: null, arData: null, quarterlyData: null,
+  // { revenueGuidance, marginGuidance, docReads } — guidance and documents read for this ticker
+  guidance: null,
   // This app's own regression beta (src/engine/beta.js) — see the
   // SET_LIVE_BETA case and its effect below. Session-scoped like the WACC/
   // margin overrides in `assumptions` already are — a "how many years
@@ -1026,13 +1028,14 @@ export function AppProvider({ children }) {
       // (ratios, CAGR, DCF), so a quarter dropped into a year slot would read as
       // a collapse in revenue rather than as the partial period it is.
       quarterlyData: patch.quarterlyData !== undefined ? patch.quarterlyData : state.quarterlyData,
+      guidance:      patch.guidance      !== undefined ? patch.guidance      : state.guidance,
     }
     dispatch({ type: 'SET_QUAL', payload: next })
     if (state.ticker) {
       saveGuidance(state.ticker, next)
       queuePush(`guidance:${state.ticker.toUpperCase()}`, { ticker: state.ticker.toUpperCase(), ...next })
     }
-  }, [state.ticker, state.holdingsData, state.arData, state.quarterlyData])
+  }, [state.ticker, state.holdingsData, state.arData, state.quarterlyData, state.guidance])
 
   // Load saved guidance/holdings/AR when the ticker changes. We clear first (so a
   // new ticker never shows the previous ticker's inputs) then load this ticker's
@@ -1041,13 +1044,14 @@ export function AppProvider({ children }) {
   useEffect(() => {
     if (!state.ticker) return
     let cancelled = false
-    dispatch({ type: 'SET_QUAL', payload: { holdingsData: null, arData: null, quarterlyData: null } })
+    dispatch({ type: 'SET_QUAL', payload: { holdingsData: null, arData: null, quarterlyData: null, guidance: null } })
     loadGuidance(state.ticker).then(rec => {
       if (cancelled || !rec) return
       dispatch({ type: 'SET_QUAL', payload: {
         holdingsData:  rec.holdingsData  || null,
         arData:        rec.arData        || null,
         quarterlyData: rec.quarterlyData || null,
+        guidance:      rec.guidance      || null,
       } })
     })
     return () => { cancelled = true }

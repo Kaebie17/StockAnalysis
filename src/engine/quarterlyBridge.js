@@ -67,7 +67,7 @@ export function assessFromQuarterly(quarterlyData, opts = {}) {
 
   // The year being judged: the guided one if guidance names it and we have rows
   // for it, otherwise simply the latest year present.
-  const guidedFy = opts.guidance?.revenueGuidance?.status !== 'resolved'
+  const guidedFy = !['resolved', 'withdrawn'].includes(opts.guidance?.revenueGuidance?.status)
     ? opts.guidance?.revenueGuidance?.fiscalYear : null
   const targetFy = (guidedFy && byFy.has(guidedFy)) ? guidedFy : fys[fys.length - 1]
   const current = byFy.get(targetFy) || []

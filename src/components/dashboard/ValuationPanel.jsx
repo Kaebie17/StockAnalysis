@@ -3,6 +3,8 @@ import { useApp } from '../../store/AppContext.jsx'
 import { fmtPct, fmtPctPlain } from '../../utils/format.js'
 import { useEstimate, overrideSourceLabel } from '../../store/useEstimate.js'
 import FactInputModal from './FactInputModal.jsx'
+import DocReadModal from './DocReadModal.jsx'
+import { setManualGuidance } from '../../engine/reconcileDocs.js'
 import { useNewsFacts, keyOf, leverOf } from '../../store/useNewsFacts.js'
 import { computeFact } from '../../engine/factImpact.js'
 import { extractSegmentShares } from '../../engine/segmentShare.js'
@@ -566,8 +568,10 @@ function Step({ n, title, children }) {
  * an append-only row, so today's number always carries its reasoning with it.
  */
 function EstimateRevisions({ state }) {
+  const { setQualInputs } = useApp()
   const [open, setOpen] = useState(false)
   const [factOpen, setFactOpen] = useState(false)
+  const [docOpen, setDocOpen] = useState(false)
   const [seedItem, setSeedItem] = useState(null)
   const {
     estimate, overrides, revisions, rerating, commit, peerBand,
@@ -628,8 +632,27 @@ function EstimateRevisions({ state }) {
   // in useEstimate.js stops at the most recent 'cleared' marker rather than
   // falling through to an earlier stored number, so a cleared lever simply
   // isn't a key here. No separate history scan needed to answer this.
+  // Documents the user handed over (DocReadModal). Each fact is priced here,
+  // against today's figures, by the same fact types news and manual entry use.
+  const guidance = state.guidance || {}
+  const docReads = guidance.docReads || []
+  const docItems = []
+  for (const doc of docReads) {
+    doc.facts.forEach((f, i) => {
+      const key = `doc:${doc.id}:f${i}`
+      if (handledKeys.has(key)) return
+      const impact = ctx ? computeFact(f.typeId, f.fields, ctx) : null
+      docItems.push({ key, doc, fact: f, item: { title: f.quote, url: null, date: doc.at },
+        impact: impact && !impact.error && !impact.note ? impact : null,
+        problem: impact?.error || impact?.note || null })
+    })
+  }
+  const docWithdrawn = docReads.flatMap(doc => doc.withdrawn.map((w, i) => ({ key: `doc:${doc.id}:w${i}`, doc, w })))
+    .filter(x => !handledKeys.has(x.key))
+  const saveGuidance = patch => setQualInputs({ guidance: { ...(state.guidance || {}), ...patch } })
+
   const levers = Object.keys(overrides)
-  const pending = actionable.length + incomplete.length
+  const pending = actionable.length + incomplete.length + docItems.length + docWithdrawn.length
 
   // A conflicting forecast is presented, not applied. Keeping the current
   // assumption is recorded too — "someone looked and stayed" is a different fact
@@ -661,6 +684,62 @@ function EstimateRevisions({ state }) {
       })
     }
   }, [commit])
+
+  // Applying guidance from a document also makes it the yardstick quarterly
+  // results are tracked against (guidanceTracking.js).
+  const applyDocItem = async (a) => {
+    const entries = [a.impact, a.impact.second].filter(Boolean)
+    for (const imp of entries) {
+      await commit({
+        lever: imp.lever, oldValue: imp.from ?? null, newValue: imp.to, years: imp.years ?? null,
+        disposition: 'revised', trigger: 'document',
+        factType: a.fact.typeId, factFields: a.fact.fields, steps: imp.steps,
+        reason: `${a.doc.title}: ${a.fact.quote}`, sourceKey: a.key,
+        sourceItem: { title: `${a.doc.title}: ${a.fact.quote}`, url: null, date: a.doc.at },
+      })
+    }
+    const f = a.fact.fields
+    if (a.fact.typeId === 'growth_guidance' && f.fiscalYear && f.scope !== 'segment' && f.scope !== 'macro') {
+      saveGuidance({ revenueGuidance: f.mode === 'target'
+        ? { fiscalYear: f.fiscalYear, value: f.targetRevenue, unit: 'absolute', status: 'live', source: a.doc.title, at: Date.now() }
+        : { fiscalYear: f.fiscalYear, value: +f.growthPct, unit: 'growthPct', status: 'live', source: a.doc.title, at: Date.now() } })
+    }
+    if (a.fact.typeId === 'margin_guidance' && a.impact?.lever === 'margin') {
+      // Stored as the net margin it converts to — what the model runs on.
+      saveGuidance({ marginGuidance: { fiscalYear: f.fiscalYear || null, value: a.impact.to * 100,
+        stated: `${f.targetPct}% ${f.marginKind}`, status: 'live', source: a.doc.title, at: Date.now() } })
+    }
+  }
+
+  const disposeDocItem = (a, disposition) => commit({
+    lever: leverOf(a.fact.typeId), disposition, trigger: 'document',
+    factType: a.fact.typeId, reason: `${a.doc.title}: ${a.fact.quote}`, sourceKey: a.key,
+  })
+
+  // Guidance management says it will miss stops being the yardstick.
+  const markWithdrawn = async (x) => {
+    const key = x.w.metric === 'revenue' ? 'revenueGuidance' : 'marginGuidance'
+    const cur = guidance[key]
+    saveGuidance({ [key]: cur && (!x.w.fiscalYear || cur.fiscalYear === x.w.fiscalYear)
+      ? { ...cur, status: 'withdrawn', withdrawnAt: Date.now(), withdrawnBy: x.doc.title }
+      : { fiscalYear: x.w.fiscalYear, value: null, was: x.w.was, status: 'withdrawn', withdrawnAt: Date.now(), withdrawnBy: x.doc.title } })
+    await commit({ lever: null, disposition: 'noted', trigger: 'document', sourceKey: x.key,
+      reason: `${x.doc.title}: ${x.w.fiscalYear || ''} ${x.w.metric} guidance withdrawn${x.w.was ? ` (was ${x.w.was})` : ''}` })
+  }
+
+  const addNotesToOutlook = (doc) => {
+    const date = new Date(doc.at).toISOString().slice(0, 10)
+    const block = `${doc.title} (${date}):\n` + doc.notes.map(n => `• ${n.topic ? `${n.topic}: ` : ''}${n.text}`).join('\n')
+    const prev = state.arData?.outlook?.text || ''
+    setQualInputs({
+      arData: setManualGuidance(state.arData, 'outlook', prev ? `${block}\n\n${prev}` : block, date),
+      guidance: { ...(state.guidance || {}), docReads: docReads.map(d => (d.id === doc.id ? { ...d, notesAdded: true } : d)) },
+    })
+  }
+  const removeDoc = (doc) => {
+    if (!window.confirm(`Remove "${doc.title}"? Revisions already applied from it stay.`)) return
+    saveGuidance({ docReads: docReads.filter(d => d.id !== doc.id) })
+  }
 
   // Removing an override commits an explicit "stop overriding this lever"
   // marker rather than replaying whatever number preceded it. Chain-based
@@ -823,10 +902,68 @@ function EstimateRevisions({ state }) {
             </div>
           )}
 
-          <button onClick={() => { setSeedItem(null); setFactOpen(true) }}
-            className="text-[11px] text-accent hover:text-accent-light">
-            + Record something else
-          </button>
+          {docReads.map(doc => {
+            const items = docItems.filter(a => a.doc.id === doc.id)
+            const wd = docWithdrawn.filter(x => x.doc.id === doc.id)
+            return (
+              <div key={doc.id} className="space-y-1.5">
+                <div className="flex items-center gap-2 text-[11px]">
+                  <span className="text-slate-300">📄 {doc.title}</span>
+                  <span className="text-slate-600">{new Date(doc.at).toLocaleDateString()}</span>
+                  <button onClick={() => removeDoc(doc)} className="ml-auto text-[10px] text-slate-600 hover:text-bear">remove</button>
+                </div>
+                {wd.map(x => (
+                  <div key={x.key} className="rounded-lg p-2.5 space-y-1 border border-neutral/40 bg-neutral/5">
+                    <div className="text-[11px] text-slate-300">⚑ {x.w.fiscalYear} {x.w.metric} guidance withdrawn{x.w.was ? ` — was ${x.w.was}` : ''}</div>
+                    <div className="text-[10px] text-slate-500 italic">"{x.w.quote}"</div>
+                    <div className="flex items-center gap-3 pt-0.5">
+                      <button onClick={() => markWithdrawn(x)} className="text-[11px] text-accent hover:text-accent-light">Stop tracking it</button>
+                      <button onClick={() => commit({ lever: null, disposition: 'dismissed', trigger: 'document', sourceKey: x.key, reason: `${doc.title}: kept ${x.w.fiscalYear} guidance` })}
+                        className="text-[11px] text-slate-600 hover:text-bear ml-auto">Not material</button>
+                    </div>
+                  </div>
+                ))}
+                {items.map(a => (
+                  <DocFact key={a.key} a={a}
+                    onApply={() => applyDocItem(a)}
+                    onOpen={() => { setSeedItem(a.item); setFactOpen(true) }}
+                    onDefer={() => disposeDocItem(a, 'deferred')}
+                    onDismiss={() => disposeDocItem(a, 'dismissed')} />
+                ))}
+                {doc.notes.length > 0 && (
+                  <details className="rounded-lg border border-navy-700 px-2.5 py-1.5">
+                    <summary className="text-[11px] text-slate-400 cursor-pointer">
+                      {doc.notes.length} note{doc.notes.length > 1 ? 's' : ''} — no figure to apply
+                      {doc.notesAdded && <span className="text-slate-600"> · in Outlook</span>}
+                    </summary>
+                    <div className="space-y-1 pt-1.5">
+                      {doc.notes.map((n, i) => (
+                        <div key={i} className="text-[11px]">
+                          <span className="text-slate-300">{n.topic}{n.kind === 'temporary' ? ' (temporary)' : ''}: </span>
+                          <span className="text-slate-400">{n.text}</span>
+                        </div>
+                      ))}
+                      {!doc.notesAdded && (
+                        <button onClick={() => addNotesToOutlook(doc)} className="text-[11px] text-accent hover:text-accent-light">
+                          Add to Outlook (feeds Quality &amp; Moat and the AI verdict)
+                        </button>
+                      )}
+                    </div>
+                  </details>
+                )}
+              </div>
+            )
+          })}
+
+          <div className="flex items-center gap-4">
+            <button onClick={() => setDocOpen(true)} className="text-[11px] text-accent hover:text-accent-light">
+              📄 Read a document
+            </button>
+            <button onClick={() => { setSeedItem(null); setFactOpen(true) }}
+              className="text-[11px] text-accent hover:text-accent-light">
+              + Record something else
+            </button>
+          </div>
 
           {levers.length > 0 && (
             <div className="space-y-1.5 pt-2 border-t border-navy-700/60">
@@ -850,6 +987,9 @@ function EstimateRevisions({ state }) {
       <FactInputModal
         open={factOpen} onClose={() => { setFactOpen(false); setSeedItem(null) }}
         ctx={ctx} rerating={rerating} onCommit={commit} sourceItem={seedItem} />
+      <DocReadModal open={docOpen} onClose={() => setDocOpen(false)}
+        data={state.data} sectorType={state.sectorType}
+        onRead={doc => saveGuidance({ docReads: [doc, ...docReads] })} />
     </div>
   )
 }
@@ -888,6 +1028,41 @@ function NewsFact({ a, onApply, onOpen, onDefer, onDismiss }) {
         {a.impact?.lever
           ? <button onClick={onApply} className="text-[11px] text-accent hover:text-accent-light">Apply</button>
           : <button onClick={onOpen} className="text-[11px] text-accent hover:text-accent-light">Add the missing bit</button>}
+        <button onClick={onDefer} className="text-[11px] text-slate-500 hover:text-slate-300">Defer</button>
+        <button onClick={onDismiss} className="text-[11px] text-slate-600 hover:text-bear ml-auto">Not material</button>
+      </div>
+    </div>
+  )
+}
+
+/** One fact read from a document: its quote, what it changes, and the buttons. */
+function DocFact({ a, onApply, onOpen, onDefer, onDismiss }) {
+  const label = { growth_guidance: 'Revenue guidance', margin_guidance: 'Margin guidance', contract: 'Contract',
+    capacity: 'Capacity', capex: 'Capex', subsidy: 'Subsidy', input_cost: 'Input cost',
+    segment_loss: 'Business line lost', nim_change: 'NIM' }[a.fact.typeId] || a.fact.typeId
+  return (
+    <div className="rounded-lg p-2.5 space-y-1.5 border border-navy-700">
+      <div className="text-[11px] text-slate-300">{label}</div>
+      <div className="text-[10px] text-slate-500 italic">"{a.fact.quote}"</div>
+      {a.impact?.lever ? (
+        <>
+          {a.impact.steps.map((s, i) => <div key={i} className="text-[10px] text-slate-500">{s}</div>)}
+          <div className="text-[11px]">
+            <span className="text-slate-500 capitalize">{a.impact.lever}</span>{' '}
+            <span className="font-mono text-slate-400">{fmtLever(a.impact.lever, a.impact.from)}</span>
+            <span className="text-slate-600"> → </span>
+            <span className={`font-mono ${a.impact.to > a.impact.from ? 'text-bull' : 'text-bear'}`}>
+              {fmtLever(a.impact.lever, a.impact.to)}
+            </span>
+          </div>
+        </>
+      ) : (
+        <div className="text-[10px] text-neutral">{a.problem || "Can't be priced from what the document states."}</div>
+      )}
+      <div className="flex items-center gap-3 pt-0.5">
+        {a.impact?.lever
+          ? <button onClick={onApply} className="text-[11px] text-accent hover:text-accent-light">Apply</button>
+          : <button onClick={onOpen} className="text-[11px] text-accent hover:text-accent-light">Fill it in</button>}
         <button onClick={onDefer} className="text-[11px] text-slate-500 hover:text-slate-300">Defer</button>
         <button onClick={onDismiss} className="text-[11px] text-slate-600 hover:text-bear ml-auto">Not material</button>
       </div>
