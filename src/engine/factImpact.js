@@ -64,6 +64,36 @@ export const FACT_TYPES = [
   },
 
   {
+    id: 'order_book',
+    label: 'Order book',
+    lever: 'growth',
+    hint: 'Unexecuted orders and the period they will be delivered over.',
+    fields: [
+      { key: 'value', label: 'Order book value', unit: 'money', required: true },
+      { key: 'years', label: 'Executed over', unit: 'years', required: true },
+    ],
+    // Orders already booked are revenue the business will book anyway; new wins
+    // come on top. So the book is a floor under growth, not a forecast of it.
+    compute(f, ctx) {
+      if (!(ctx.revenue > 0)) return fail('No revenue figure to size this against.')
+      if (!(f.value > 0)) return fail('Enter the order book value.')
+      if (!(f.years > 0)) return fail('Enter the period the order book is executed over.')
+      const floor = orderBookFloor(f.value, f.years, ctx.revenue)
+      if (floor == null) return fail("Couldn't work out the growth that order book implies.")
+      const cur = ctx.growth ?? 0
+      const steps = [`${money(f.value, ctx)} booked, executed over ${f.years} yr`,
+        `revenue from ${money(ctx.revenue, ctx)} has to grow ${pct(floor)}% a year just to deliver it`]
+      if (cur >= floor - 0.005) {
+        const covered = f.value / revenueOver(cur, f.years, ctx.revenue)
+        return note(`${steps.join('; ')}. Your ${pct(cur)}% is above that — the order book covers ` +
+          `${Math.round(covered * 100)}% of the next ${f.years} years' revenue; the rest has to be won.`)
+      }
+      steps.push(`your ${pct(cur)}% would deliver only ${money(revenueOver(cur, f.years, ctx.revenue), ctx)} — less than is already booked`)
+      return apply('growth', cur, floor, steps, Math.ceil(f.years))
+    },
+  },
+
+  {
     id: 'capacity',
     label: 'Capacity expansion',
     lever: 'growth',
@@ -453,6 +483,21 @@ export function computeFact(typeId, fields, ctx) {
 // other unspecified-duration input, rather than assuming persistence the
 // fact never actually claimed.
 function apply(lever, from, to, steps, years = null) { return { lever, from, to, steps, years } }
+
+// Revenue summed over the next `years` (a part year counted pro rata) at growth g.
+export function revenueOver(g, years, base) {
+  let sum = 0
+  for (let k = 1; k <= Math.ceil(years); k++) sum += base * Math.pow(1 + g, k) * Math.min(1, years - (k - 1))
+  return sum
+}
+/** The growth rate at which that sum just equals the order book. */
+export function orderBookFloor(value, years, base) {
+  if (!(value > 0 && years > 0 && base > 0)) return null
+  let lo = -0.9, hi = 5
+  if (revenueOver(hi, years, base) < value) return null
+  for (let i = 0; i < 80; i++) { const m = (lo + hi) / 2; if (revenueOver(m, years, base) < value) lo = m; else hi = m }
+  return (lo + hi) / 2
+}
 function fail(error) { return { error } }
 function note(msg) { return { note: msg } }
 

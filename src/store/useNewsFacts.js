@@ -85,7 +85,7 @@ export function keyOf(item) {
 }
 
 const LEVER_BY_TYPE = {
-  contract: 'growth', capacity: 'growth', segment_loss: 'growth', growth_guidance: 'growth',
+  contract: 'growth', order_book: 'growth', capacity: 'growth', segment_loss: 'growth', growth_guidance: 'growth',
   capex: 'margin', subsidy: 'margin', input_cost: 'margin', nim_change: 'margin',
   margin_guidance: 'margin',
 }

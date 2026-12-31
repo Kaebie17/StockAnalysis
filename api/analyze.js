@@ -91,7 +91,8 @@ Return JSON: {"facts": [...], "withdrawn": [...], "notes": [...]}
 - growth_guidance: {"mode":"target"|"growth", "targetRevenue": number, "growthPct": number, "fiscalYear":"FY28", "speaker":"management"|"third-party", "scope":"company"|"segment"|"macro", "segmentName": string}
   "target" when a revenue figure is given, "growth" when a % is given. Revenue in the given unit (crore for INR, million otherwise).
 - margin_guidance: {"targetPct": number, "marginKind":"net"|"operating"|"gross", "fiscalYear":"FY28", "speaker", "scope"} — EBITDA or operating margin is "operating". A range: use its midpoint.
-- contract: {"value": number, "years": number, "direction":"won"|"lost", "incremental":"new"|"replacing"} — a single order or contract only. An order book or backlog is NOT a contract: put it in notes.
+- contract: {"value": number, "years": number, "direction":"won"|"lost", "incremental":"new"|"replacing"} — a single order or contract only.
+- order_book: {"value": number, "years": number} — the unexecuted order book or backlog in money, and the period it will be executed over (a range: its midpoint). If only capacity (MW, GW, units) is given, leave value out.
 - capacity: {"addedPct": number, "utilisation": number, "years": number}
 - capex: {"amount": number, "yearsToLive": number}
 - subsidy: {"amount": number, "years": number}
@@ -105,7 +106,7 @@ Return JSON: {"facts": [...], "withdrawn": [...], "notes": [...]}
 
 Every item also carries "quote": the sentence(s) it came from, copied from the document.
 
-Rules: a number goes in only if the document states it. One item per distinct statement; do not repeat a fact under two types. Ignore share-price talk and anything not about this company's business. Return only the JSON.`
+Rules: a number goes in only if the document states it. Order inflow for a period is not the order book; only the closing book is. One item per distinct statement; do not repeat a fact under two types. Ignore share-price talk and anything not about this company's business. Return only the JSON.`
 
 async function readDoc(req, res, key, MODEL) {
   const p = req.body?.payload || {}

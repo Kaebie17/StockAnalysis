@@ -5,6 +5,9 @@ import { useEstimate, overrideSourceLabel } from '../../store/useEstimate.js'
 import FactInputModal from './FactInputModal.jsx'
 import DocReadModal from './DocReadModal.jsx'
 import { setManualGuidance } from '../../engine/reconcileDocs.js'
+import { rankEvidence } from '../../engine/evidence.js'
+import { activeGuidance } from '../../engine/guidanceTracking.js'
+import { lastReported } from '../../api/docReadClient.js'
 import { useNewsFacts, keyOf, leverOf } from '../../store/useNewsFacts.js'
 import { computeFact } from '../../engine/factImpact.js'
 import { extractSegmentShares } from '../../engine/segmentShare.js'
@@ -620,6 +623,8 @@ function EstimateRevisions({ state }) {
     // silently made every company look STANDARD — which hid the NIM fact type
     // for banks and let lender-specific classification fall through.
     sectorType: state.sectorType,
+    // The year guidance horizons are counted from.
+    baseFiscalYear: lastReported(state.data)?.fiscalYear || null,
   } : null
 
   // News is read for facts automatically — this is the main path, not the paste
@@ -644,9 +649,12 @@ function EstimateRevisions({ state }) {
       const impact = ctx ? computeFact(f.typeId, f.fields, ctx) : null
       docItems.push({ key, doc, fact: f, item: { title: f.quote, url: null, date: doc.at },
         impact: impact && !impact.error && !impact.note ? impact : null,
-        problem: impact?.error || impact?.note || null })
+        problem: impact?.error || null, info: impact?.note || null })
     })
   }
+  // What to use when several statements speak to growth (engine/evidence.js).
+  const evidence = rankEvidence(docReads, activeGuidance(state.guidance), ctx || {})
+  for (const a of docItems) a.rank = evidence.roleOf(a.key)
   const docWithdrawn = docReads.flatMap(doc => doc.withdrawn.map((w, i) => ({ key: `doc:${doc.id}:w${i}`, doc, w })))
     .filter(x => !handledKeys.has(x.key))
   const saveGuidance = patch => setQualInputs({ guidance: { ...(state.guidance || {}), ...patch } })
@@ -860,7 +868,10 @@ function EstimateRevisions({ state }) {
           {/* Complete items are applied on arrival; this is only ever a brief
               flash before they move into the log below. */}
           {actionable.map(a => (
-            a.impact?.conflict
+            evidence.newsRole(a.parsed.typeId).role === 'check'
+              ? <CheckFact key={a.key} label="Order / contract" quote={a.item.title}
+                  why={evidence.newsRole(a.parsed.typeId).why} onNoted={() => disposeItem(a, 'dismissed')} />
+              : a.impact?.conflict
               ? <ConflictFact key={a.key} a={a}
                   onUse={() => applyItem(a)} onKeep={() => keepCurrent(a)} />
               : <NewsFact key={a.key} a={a}
@@ -923,7 +934,11 @@ function EstimateRevisions({ state }) {
                     </div>
                   </div>
                 ))}
-                {items.map(a => (
+                {items.map(a => a.rank.role !== 'use' ? (
+                  <CheckFact key={a.key} label={FACT_LABEL[a.fact.typeId] || a.fact.typeId} quote={a.fact.quote}
+                    why={a.rank.why} superseded={a.rank.role === 'superseded'}
+                    onNoted={() => disposeDocItem(a, 'dismissed')} />
+                ) : (
                   <DocFact key={a.key} a={a}
                     onApply={() => applyDocItem(a)}
                     onOpen={() => { setSeedItem(a.item); setFactOpen(true) }}
@@ -1035,11 +1050,25 @@ function NewsFact({ a, onApply, onOpen, onDefer, onDismiss }) {
   )
 }
 
+const FACT_LABEL = { growth_guidance: 'Revenue guidance', margin_guidance: 'Margin guidance', contract: 'Contract',
+  order_book: 'Order book', capacity: 'Capacity', capex: 'Capex', subsidy: 'Subsidy', input_cost: 'Input cost',
+  segment_loss: 'Business line lost', nim_change: 'NIM' }
+
+/** A statement a stronger one already covers: shown with the reason, not priced. */
+function CheckFact({ label, quote, why, superseded, onNoted }) {
+  return (
+    <div className="rounded-lg p-2.5 space-y-1 border border-navy-700/60">
+      <div className="text-[11px] text-slate-400">{label} · <span className="text-slate-500">{superseded ? 'superseded' : 'cross-check'}</span></div>
+      {quote && <div className="text-[10px] text-slate-600 italic">"{quote}"</div>}
+      {why && <div className="text-[10px] text-slate-400">{why}</div>}
+      <button onClick={onNoted} className="text-[11px] text-slate-500 hover:text-slate-300">Noted</button>
+    </div>
+  )
+}
+
 /** One fact read from a document: its quote, what it changes, and the buttons. */
 function DocFact({ a, onApply, onOpen, onDefer, onDismiss }) {
-  const label = { growth_guidance: 'Revenue guidance', margin_guidance: 'Margin guidance', contract: 'Contract',
-    capacity: 'Capacity', capex: 'Capex', subsidy: 'Subsidy', input_cost: 'Input cost',
-    segment_loss: 'Business line lost', nim_change: 'NIM' }[a.fact.typeId] || a.fact.typeId
+  const label = FACT_LABEL[a.fact.typeId] || a.fact.typeId
   return (
     <div className="rounded-lg p-2.5 space-y-1.5 border border-navy-700">
       <div className="text-[11px] text-slate-300">{label}</div>
@@ -1047,6 +1076,7 @@ function DocFact({ a, onApply, onOpen, onDefer, onDismiss }) {
       {a.impact?.lever ? (
         <>
           {a.impact.steps.map((s, i) => <div key={i} className="text-[10px] text-slate-500">{s}</div>)}
+          {a.rank?.extra && <div className="text-[10px] text-slate-400">{a.rank.extra}</div>}
           <div className="text-[11px]">
             <span className="text-slate-500 capitalize">{a.impact.lever}</span>{' '}
             <span className="font-mono text-slate-400">{fmtLever(a.impact.lever, a.impact.from)}</span>
@@ -1056,13 +1086,15 @@ function DocFact({ a, onApply, onOpen, onDefer, onDismiss }) {
             </span>
           </div>
         </>
+      ) : a.info ? (
+        <div className="text-[10px] text-slate-400">{a.info}</div>
       ) : (
         <div className="text-[10px] text-neutral">{a.problem || "Can't be priced from what the document states."}</div>
       )}
       <div className="flex items-center gap-3 pt-0.5">
         {a.impact?.lever
           ? <button onClick={onApply} className="text-[11px] text-accent hover:text-accent-light">Apply</button>
-          : <button onClick={onOpen} className="text-[11px] text-accent hover:text-accent-light">Fill it in</button>}
+          : !a.info && <button onClick={onOpen} className="text-[11px] text-accent hover:text-accent-light">Fill it in</button>}
         <button onClick={onDefer} className="text-[11px] text-slate-500 hover:text-slate-300">Defer</button>
         <button onClick={onDismiss} className="text-[11px] text-slate-600 hover:text-bear ml-auto">Not material</button>
       </div>

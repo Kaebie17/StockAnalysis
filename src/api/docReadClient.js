@@ -9,9 +9,9 @@
  */
 import { getAiModel } from '../utils/aiKey.js'
 
-const TYPES = new Set(['growth_guidance', 'margin_guidance', 'contract', 'capacity', 'capex', 'subsidy',
+const TYPES = new Set(['growth_guidance', 'margin_guidance', 'contract', 'order_book', 'capacity', 'capex', 'subsidy',
   'input_cost', 'segment_loss', 'nim_change'])
-const MONEY = { growth_guidance: ['targetRevenue'], contract: ['value'], capex: ['amount'], subsidy: ['amount'] }
+const MONEY = { growth_guidance: ['targetRevenue'], contract: ['value'], order_book: ['value'], capex: ['amount'], subsidy: ['amount'] }
 
 const fyNum = fy => { const m = String(fy || '').match(/(\d{2,4})\s*$/); return m ? Number(m[1].slice(-2)) : null }
 
