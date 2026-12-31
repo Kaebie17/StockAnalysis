@@ -3,6 +3,8 @@ import { tagPastedRows } from '../../utils/pasteParser.js'
 import { readTable, tagLineItems } from '../../engine/sections.js'
 import { readFinancialWorkbook } from '../../utils/workbookImport.js'
 import WorkbookImport from './WorkbookImport.jsx'
+import { splitScreenerPage, screenerWorkbook } from '../../utils/screenerPage.js'
+import { bookmarkletFor } from '../../utils/bookmarklet.js'
 import { expandHints as expandersFor, METRICS } from '../../engine/metrics.js'
 import { parseHoldings } from '../../engine/parseHoldings.js'
 import { useApp } from '../../store/AppContext.jsx'
@@ -57,7 +59,7 @@ const pasteScale = (currency, ticker) =>
  * all, review, and one confirm routes each to where it belongs: financials extend
  * the history series, promoter holding is saved to the store (Block-5 gate input).
  */
-export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, focusTable = null, zIndexClass }) {
+export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, focusTable = null, zIndexClass, initialWorkbook = null }) {
   const { state: appState, setQualInputs } = useApp()
   const currency = appState?.data?.currency
   const [pasteText, setPasteText] = useState({ income: '', quarterly: '', balance: '', cashflow: '', holdings: '' })
@@ -95,9 +97,9 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
     setResults(null)
     setApplied(false)
     setXlsxNote(null)
-    setWorkbook(null)
+    setWorkbook(initialWorkbook)   // a page handed over by the Screener bookmark
     setPasteMode('gapFill')
-  }, [open])
+  }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!open) return null
   const url = screenerUrl(ticker)
@@ -250,6 +252,11 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
             onCancel={() => setWorkbook(null)}
             onApply={(items, replace) => {
               for (const it of items) onApplyAll(it.type, it.rows, { overwrite: replace, lines: it.lines })
+              const h = workbook.holdingsText ? parseHoldings(workbook.holdingsText) : null
+              if (h?.ok && h.promoterSeries?.length) {
+                setQualInputs({ holdingsData: { promoterSeries: h.promoterSeries, fiiSeries: h.fiiSeries || [],
+                  diiSeries: h.diiSeries || [], quarters: h.quarters, savedAt: Date.now() } })
+              }
               setWorkbook(null); setApplied(true)
             }} />
         ) : !applied ? (
@@ -276,6 +283,20 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
                     className="hidden" onChange={e => { loadXlsx(e.target.files?.[0]); e.target.value = '' }} />
                 </label>
                 {xlsxNote && <p className={`text-xs ${xlsxNote.ok ? 'text-bull' : 'text-bear'}`}>{xlsxNote.msg}</p>}
+              </div>
+            )}
+
+            {!focusLabel && (
+              <div className="rounded-lg border border-navy-700 p-2.5 space-y-2">
+                <div className="text-xs text-slate-300 font-medium">Whole Screener page at once</div>
+                <BookmarkSetup />
+                <textarea rows={2} placeholder="…or select the whole Screener page (Ctrl+A, Ctrl+C) and paste it here"
+                  className="w-full bg-navy-800 border border-navy-700 rounded px-2 py-1.5 text-xs text-slate-300 font-mono"
+                  onChange={e => {
+                    const wb = screenerWorkbook(splitScreenerPage(e.target.value), 'Screener page (pasted)')
+                    if (wb?.tables.length) { setWorkbook(wb); setXlsxNote(null) }
+                    else if (e.target.value.trim()) setXlsxNote({ ok: false, msg: "No Screener tables found — copy the whole company page, headings included." })
+                  }} />
               </div>
             )}
 
@@ -458,3 +479,38 @@ function parsedNote(r, key) {
   return (r.matchedCount > 0 || lines) ? `✓ ${r.matchedCount} fields parsed${lines}` : '✗ nothing recognized'
 }
 
+/**
+ * The "Send to app" bookmark. On a computer it is dragged to the bookmarks
+ * bar; on a phone its code is copied into a bookmark's address.
+ */
+function BookmarkSetup() {
+  const [open, setOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const code = bookmarkletFor(window.location.origin)
+  // Set outside React: React warns on javascript: links.
+  const linkRef = el => { if (el) el.setAttribute('href', code) }
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(code); setCopied(true); setTimeout(() => setCopied(false), 2000) }
+    catch { window.prompt('Copy this bookmark code:', code) }
+  }
+  return (
+    <div className="text-xs space-y-1.5">
+      <p className="text-slate-400">
+        With the <strong>📥 Send to app</strong> bookmark, one tap on a Screener company page expands every row and brings all five tables here.
+        <button onClick={() => setOpen(o => !o)} className="ml-1 text-accent hover:text-accent-light">{open ? 'Hide setup' : 'Set it up'}</button>
+      </p>
+      {open && (
+        <div className="space-y-1.5 text-slate-400 bg-navy-800/50 rounded p-2">
+          <p><strong className="text-slate-300">Computer:</strong> drag this to your bookmarks bar →{' '}
+            <a ref={linkRef} onClick={e => e.preventDefault()} draggable
+              className="inline-block rounded bg-accent/20 border border-accent/50 px-2 py-0.5 text-accent cursor-grab">📥 Send to app</a>
+          </p>
+          <p><strong className="text-slate-300">Phone:</strong> bookmark any page, edit that bookmark, name it <em>Send to app</em> and replace its address with the code.{' '}
+            <button onClick={copy} className="text-accent hover:text-accent-light">{copied ? 'Copied ✓' : 'Copy code'}</button>
+          </p>
+          <p className="text-slate-500">Then open the company on screener.in (logged in, consolidated or standalone as you want) and tap the bookmark. Android Chrome: type "Send to app" in the address bar and pick the bookmark.</p>
+        </div>
+      )}
+    </div>
+  )
+}

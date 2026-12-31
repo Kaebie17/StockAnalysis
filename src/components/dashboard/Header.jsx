@@ -10,6 +10,7 @@ import { deleteCached } from '../../utils/db.js'
 import { STAGES } from '../../engine/stage.js'
 import SyncControls from '../../sync/SyncControls.jsx'
 import HistoryTableModal from './HistoryTableModal.jsx'
+import { peekPendingImport, onPendingImport, pendingFor } from '../../utils/pendingImport.js'
 
 // Only shown until the user has actually looked anything up — once there's
 // real search history, listRecentTickers() replaces this entirely.
@@ -148,6 +149,10 @@ function IdentityBar() {
   // Net Profit, the headline figure most such corrections concern. Direct
   // navigation to the concerned row, not a separate normalize flow.
   const [tableFocus, setTableFocus] = React.useState(null)
+  const [pendingImport, setPendingImport] = React.useState(peekPendingImport)
+  React.useEffect(() => onPendingImport(setPendingImport), [])
+  const importHere = pendingFor(pendingImport, state.ticker) && state.status === 'success' ? pendingImport : null
+  React.useEffect(() => { if (importHere) setTableOpen(true) }, [importHere])
   const flagToFocus = f => ({
     table: f?.kind === 'balance-spike' ? 'balance' : f?.kind === 'cashflow-spike' ? 'cashflow' : 'income',
     field: f?.field || 'netProfit',
@@ -313,7 +318,7 @@ function IdentityBar() {
         <DividendLine data={data} ratioResult={ratioResult} cur={cur} />
       </div>
 
-      <HistoryTableModal open={tableOpen} onClose={() => setTableOpen(false)} initialFocus={tableFocus} />
+      <HistoryTableModal open={tableOpen} onClose={() => setTableOpen(false)} initialFocus={tableFocus} pendingImport={importHere} />
     </div>
   )
 }

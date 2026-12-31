@@ -18,6 +18,7 @@ import ScoringStudio from './components/studio/ScoringStudio.jsx'
 import MoatQualityPanel from './components/dashboard/MoatQualityPanel.jsx'
 import BackupControls from './components/BackupControls.jsx'
 import PositionFab from './components/dashboard/PositionFab.jsx'
+import { captureImportFromHash } from './utils/pendingImport.js'
 import PortfolioNews from './components/dashboard/PortfolioNews.jsx'
 
 // peerBand()'s own minSamples floor (peerBands.js) — the auto-open trigger
@@ -37,6 +38,11 @@ function Dashboard() {
   // (e.g. the user Skipped, or some loads failed) would immediately reopen
   // it on the very next render, since the trigger condition is still true.
   const autoOpenedFor = useRef(null)
+
+  // The Screener bookmark opens the app with that page's tables in the address.
+  useEffect(() => {
+    captureImportFromHash().then(p => { if (p?.ticker) load(p.ticker) })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Opt-in: a candidate only counts toward peerBand() once explicitly
   // confirmed (AppContext.jsx's activePeers/confirmedPeers) — the full

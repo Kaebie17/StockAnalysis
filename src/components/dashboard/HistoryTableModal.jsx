@@ -14,6 +14,8 @@ import { saveRepoEntries, deleteRepoEntry } from '../../utils/db.js'
 import { aiPlaceUnplaced } from '../../api/lineAiClient.js'
 import Modal from '../Modal.jsx'
 import AddHistoryModal from './AddHistoryModal.jsx'
+import { screenerWorkbook } from '../../utils/screenerPage.js'
+import { clearPendingImport } from '../../utils/pendingImport.js'
 
 /**
  * HistoryTableModal — click-to-edit view of the actual stored history.
@@ -104,7 +106,7 @@ function assignmentSummary(data, field) {
   }).join('; ')
 }
 
-export default function HistoryTableModal({ open, onClose, initialFocus }) {
+export default function HistoryTableModal({ open, onClose, initialFocus, pendingImport = null }) {
   const { state, editHistoryCells, addCustomField, removeCustomField, mergeCustomFields, setGrowthMethodWindow, moveFieldAssignment, moveLine, applyPastedTable } = useApp()
   useSyncExternalStore(onRepoChange, getRepoVersion)   // re-render when the repository changes
   const data = state?.data
@@ -124,6 +126,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
   const [focusField, setFocusField] = useState(null)
   const [showUnplaced, setShowUnplaced] = useState(false)
   const [addHistoryOpen, setAddHistoryOpen] = useState(false)
+  useEffect(() => { if (open && pendingImport) setAddHistoryOpen(true) }, [open, pendingImport])
   const [aiState, setAiState] = useState(null)        // { busy } | { note } after "Place with AI"
   // The last output value the user actually saw for each formula, per
   // basis: { [formulaKey]: { reported, normalized } } — session-only
@@ -633,8 +636,10 @@ export default function HistoryTableModal({ open, onClose, initialFocus }) {
         </>
       )}
     </Modal>
-    <AddHistoryModal open={addHistoryOpen} onClose={() => setAddHistoryOpen(false)}
-      ticker={state?.ticker} onApplyAll={applyPastedTable} zIndexClass="z-[60]" />
+    <AddHistoryModal open={addHistoryOpen} onClose={() => { setAddHistoryOpen(false); if (pendingImport) clearPendingImport() }}
+      ticker={state?.ticker} onApplyAll={applyPastedTable} zIndexClass="z-[60]"
+      initialWorkbook={pendingImport ? screenerWorkbook(pendingImport.tables,
+        `Screener — ${pendingImport.name || pendingImport.symbol}${pendingImport.consolidated ? ' (consolidated)' : ''}`) : null} />
     </>
   )
 }
