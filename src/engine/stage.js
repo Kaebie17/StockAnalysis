@@ -79,6 +79,7 @@ const BANK_KEYWORDS   = ['bank', 'banking']
 const NBFC_KEYWORDS   = ['finance', 'financial', 'housing finance', 'microfinance',
                           'lending', 'credit services', 'consumer finance', 'specialty finance']
 const INSURANCE_KEYWORDS = ['insurance', 'life insur', 'general insur', 'reinsur']
+const LENDER_LINES = new Set(['financingmargin', 'grossnpa', 'netnpa'])
 
 export function detectSectorType(data) {
   data = data || {}
@@ -96,6 +97,10 @@ export function detectSectorType(data) {
   // "Cholamandalam Investment and Finance", "Shriram Finance" etc. all say so
   // directly even when Yahoo's industry bucket doesn't.
   if (NBFC_KEYWORDS.some(k => industry.includes(k) || name.includes(k)))     return SECTOR_TYPES.NBFC
+  // No industry label, and a name that doesn't say "finance" ("SBI Cards and
+  // Payment Services"): the statements still tell. Screener prints Financing
+  // Margin % and Gross/Net NPA % only for lenders; the importer keeps those rows.
+  if ((data.customFields || []).some(f => f.line && LENDER_LINES.has(f.normalizedLabel))) return SECTOR_TYPES.NBFC
 
   // Checked after the financial types (a housing-finance company is an NBFC
   // first) and before STANDARD, since each needs a different valuation method.
