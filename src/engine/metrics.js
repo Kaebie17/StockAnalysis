@@ -368,7 +368,7 @@ export const METRICS = {
     table: 'balance', label: 'Total Debt', base: true, assetClass: 'liability',
     yahoo: ['totalDebt', 'longTermDebt', 'longTermDebtAndCapitalLeaseObligation'],
     sec: ['LongTermDebtNoncurrent', 'LongTermDebt', 'LongTermDebtAndCapitalLeaseObligations'],
-    screener: ['borrowings', 'totaldebt', 'longtermborrowing', 'debt', 'loans'],
+    screener: ['borrowings', 'borrowing', 'totaldebt', 'longtermborrowing', 'debt', 'loans'],
     expandFrom: null,
     ar: [/total borrowings/i, /\bborrowings\b/i],
     csv: ['totalDebt', 'debt', 'borrowings'],

@@ -106,7 +106,7 @@ const BUILTIN_PARTS = {
 // Lines every filing prints that no calculation here uses — known, so they are
 // not left in Unplaced asking for a decision.
 const BUILTIN_OTHER = {
-  income: ['Total expenses', 'Total income', 'Excise duty', 'OPM', 'Sales growth',
+  income: ['Total expenses', 'Total income', 'Excise duty', 'OPM', 'Sales growth', 'Revenue growth', 'YoY Revenue growth',
     'Profit before exceptional items and tax', 'Other comprehensive income', 'Total comprehensive income',
     'Total comprehensive income for the year', 'Items that will not be reclassified to profit or loss',
     'Items that will be reclassified to profit or loss', 'Income tax relating to these items', 'Basic', 'Diluted',
@@ -135,7 +135,8 @@ const BUILTIN_OTHER = {
     'Repayment of lease liabilities', 'Payment of lease liabilities', 'Acquisition of companies', 'Shares acquired',
     // Screener's expanded cash flow
     'Profit before tax', 'Depreciation', 'Interest', 'Provisions', 'Other adjustments', 'Invest in subsidiaries',
-    'Redemp n Canc of Shares', 'Inter corporate deposits', 'Proceeds from deposits', 'CFO/EBITDA'],
+    'Redemp n Canc of Shares', 'Inter corporate deposits', 'Proceeds from deposits', 'CFO/EBITDA',
+    'Proceeds from debentures', 'Redemption of debentures', 'Financial liabilities'],
 }
 
 const BUILTIN = {}   // table → Map(normalizedLabel → { section, sign, rawLabel })

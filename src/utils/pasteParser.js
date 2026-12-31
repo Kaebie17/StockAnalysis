@@ -290,7 +290,9 @@ export function parsePastedTable(text, tableType, opts = {}) {
       const v = j + 1 < cells.length ? parseNum(cells[j + 1]) : null
       if (v != null && years.includes(year)) byYear[year] = v
     }
-    const line = { rawLabel: rawLabel.trim(), normalizedLabel: norm, values: byYear, isPct: /%/.test(rawLabel), matchedField: null, aliasField: null }
+    // Screener marks sub-rows "↳ Bad Debts %"; a growth row carries its % only in the cells ("+27%").
+    const line = { rawLabel: rawLabel.replace(/^[^\p{L}\p{N}(]+/u, '').trim(), normalizedLabel: norm, values: byYear,
+      isPct: /%/.test(rawLabel) || cells.slice(1).some(c => /%/.test(c)), matchedField: null, aliasField: null }
     if (norm) lineList.push(line)
     if (cells.length < 2) continue
 
