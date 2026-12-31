@@ -560,6 +560,9 @@ export function recomputeNormalizedTargets(data) {
       // contributors behind it.
       const normKey = `${target}Normalized`
       if (row?.[normKey]?.manual) return row
+      // Read straight off a filing line (sections.js: "Other income normal") —
+      // kept unless a restatement of this target says otherwise.
+      if (row?.[normKey]?.fromLine && !contributors.length) return row
       const reported = row?.[target]
       if (reported?.value == null) return row
       // A year no contributor has anything for gets no Normalized row at
@@ -1523,7 +1526,10 @@ export function extrapolatedCurrentYearMetric({ quarterlyHistory, basis, metric 
     }
     return val(activeValue(row, metric, basis))
   }
+  // A quarter a document called temporary (see computeAll) doesn't set the run-rate.
+  const skipped = quarterRows.filter(r => r?.temporary).map(r => r.year)
   const plainRows = quarterRows
+    .filter(r => !r?.temporary)
     .map(r => ({
       fiscalYear: val(r?.fiscalYear) ?? r?.fiscalYear,
       quarterIndex: val(r?.quarterIndex) ?? r?.quarterIndex,
@@ -1534,7 +1540,8 @@ export function extrapolatedCurrentYearMetric({ quarterlyHistory, basis, metric 
   if (!(extrap?.runRateFullYear > 0)) return null
   return {
     value: extrap.runRateFullYear,
-    source: `${extrap.quartersReported}/${extrap.quartersInYear} quarters reported for ${extrap.targetFy}, seasonality-extrapolated`,
+    source: `${extrap.quartersReported}/${extrap.quartersInYear} quarters reported for ${extrap.targetFy}, seasonality-extrapolated`
+      + (skipped.length ? ` (leaving out ${skipped.join(', ')}, a temporary hit)` : ''),
   }
 }
 

@@ -433,6 +433,39 @@ export function applySections(data) {
     })
     if (histChanged) out = { ...out, [histKeyFor(table)]: newHist }
   }
+  return normalizeFromLines(out)
+}
+
+// Lines that ARE an item's normalized figure. Screener's Other Income includes
+// exceptional items; "Other income normal" is the same line without them.
+const NORMALIZED_BY = { otherIncome: 'otherincomenormal' }
+
+function normalizeFromLines(data) {
+  let out = data
+  for (const table of ['income', 'quarterly']) {
+    const hist = historyOf(out, table)
+    if (!hist.length) continue
+    let changed = false
+    const next = hist.map(row => {
+      let r = row
+      for (const [field, norm] of Object.entries(NORMALIZED_BY)) {
+        const key = `${field}Normalized`
+        if (r[key]?.manual) continue
+        const line = (out.customFields || []).find(f => f.line && f.table === table && f.normalizedLabel === norm && val(r[f.key]) != null)
+        const v = line ? val(r[line.key]) : null
+        const want = v != null && val(r[field]) != null && Math.abs(v - val(r[field])) > 1 ? v : null
+        if (want == null) {
+          if (r[key]?.auto) { const { [key]: _d, ...rest } = r; r = rest; changed = true }
+          continue
+        }
+        if (r[key]?.value === want) continue
+        r = { ...r, [key]: { value: want, adjusted: true, auto: true, fromLine: true, formula: line.label } }
+        changed = true
+      }
+      return r
+    })
+    if (changed) out = { ...out, [histKeyFor(table)]: next }
+  }
   return out
 }
 

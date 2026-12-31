@@ -253,6 +253,15 @@ function reducer(s, a) {
       const computed = computeAll(data, s.assumptions, s.meAssumptions, s.scoreWeights, s.arData, { basis: data.basis })
       return { ...s, data, ...computed }
     }
+    // A quarter a document called a temporary hit — left out of run-rates.
+    case 'SET_TEMPORARY_QUARTER': {
+      if (!s.data) return s
+      const cur = new Set(s.data.temporaryQuarters || [])
+      if (a.on) cur.add(a.quarter); else cur.delete(a.quarter)
+      const data = { ...s.data, temporaryQuarters: [...cur] }
+      const computed = computeAll(data, s.assumptions, s.meAssumptions, s.scoreWeights, s.arData, { basis: data.basis })
+      return { ...s, data, ...computed }
+    }
     // The section repository changed (an AI result, an edit, a sync) — every
     // open ticker re-resolves its lines against it.
     case 'RECOMPUTE': {
@@ -705,8 +714,18 @@ export function computeAll(data, assumptions, meAssumptions, weights, arData = n
   // remembers to click a switch. An EXPLICIT choice — 'reported', to audit
   // the raw as-disclosed numbers, or 'normalized' again after that — always
   // wins outright; this only fills the gap before either was ever chosen.
-  if (data.basis == null && hasAnyNormalization(data)) {
-    data = { ...data, basis: 'normalized' }
+  // Always the normalized figure where one exists — one-offs removed is what
+  // every valuation should run on. The as-reported figure stays in the data
+  // table, with the adjusted one shown beneath it.
+  data = { ...data, basis: 'normalized' }
+  // Quarters a document flagged as hit by something temporary (docReads note)
+  // are left out of current-year run-rates (formulas.extrapolatedCurrentYearMetric).
+  if (data.quarterlyHistory?.length) {
+    const temp = new Set(data.temporaryQuarters || [])
+    data = { ...data, quarterlyHistory: data.quarterlyHistory.map(r => {
+      const on = temp.has(String(r.year))
+      return on === !!r.temporary ? r : (on ? { ...r, temporary: true } : (({ temporary, ...rest }) => rest)(r))
+    }) }
   }
   const ratioResult = computeCurrentSnapshot(data)
   const sectorType  = detectSectorType(data)
@@ -1116,6 +1135,10 @@ export function AppProvider({ children }) {
     dispatch({ type: 'MOVE_LINE', key, section, reset: !!opts.reset, role: opts.role })
   }, [])
 
+  const setTemporaryQuarter = useCallback((quarter, on) => {
+    dispatch({ type: 'SET_TEMPORARY_QUARTER', quarter, on })
+  }, [])
+
   const reset = useCallback(() => {
     dispatch({ type: 'RESET' })
   }, [])
@@ -1251,7 +1274,7 @@ export function AppProvider({ children }) {
 
   return (
     <AppContext.Provider value={{
-      state, load, recalc, overrideStage, reset, resetTicker, clearAllData, applyPastedTable, moveLine, setQualInputs, dismissGap, setBetaWindowYears, setBasis, editHistoryCells, addCustomField, removeCustomField, mergeCustomFields, setAssignmentsForField, moveFieldAssignment, setGrowthMethodOverride, setGrowthMethodWindow, refreshPrice, refreshPriceHistory, refreshPeers, togglePeerConfirmation, setPeerWeight
+      state, load, recalc, overrideStage, reset, resetTicker, clearAllData, applyPastedTable, moveLine, setTemporaryQuarter, setQualInputs, dismissGap, setBetaWindowYears, setBasis, editHistoryCells, addCustomField, removeCustomField, mergeCustomFields, setAssignmentsForField, moveFieldAssignment, setGrowthMethodOverride, setGrowthMethodWindow, refreshPrice, refreshPriceHistory, refreshPeers, togglePeerConfirmation, setPeerWeight
     }}>
       {children}
     </AppContext.Provider>

@@ -542,7 +542,14 @@ export default function HistoryTableModal({ open, onClose, initialFocus, pending
             <thead>
               <tr className="border-b border-navy-700">
                 <th className="text-left py-1 text-slate-500 sticky left-0 bg-navy-900 pr-2 min-w-[11rem]">Field</th>
-                {years.map(y => <th key={y} className="text-right py-1 text-slate-500 px-2 font-mono whitespace-nowrap min-w-[6.5rem]">{y}</th>)}
+                {years.map(y => (
+                  <th key={y} className="text-right py-1 text-slate-500 px-2 font-mono whitespace-nowrap min-w-[6.5rem]">
+                    {y}
+                    {table === 'quarterly' && (data.temporaryQuarters || []).includes(String(y)) && (
+                      <span className="block text-[9px] font-sans text-neutral" title="A document called this quarter a temporary hit — left out of current-year run-rates">temporary</span>
+                    )}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>

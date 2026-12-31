@@ -13,6 +13,14 @@ const TYPES = new Set(['growth_guidance', 'margin_guidance', 'contract', 'order_
   'input_cost', 'segment_loss', 'nim_change'])
 const MONEY = { growth_guidance: ['targetRevenue'], contract: ['value'], order_book: ['value'], capex: ['amount'], subsidy: ['amount'] }
 
+// "Q2 FY27" → "Sep 2026", the quarterly table's own label (Indian FY, April–March).
+export function quarterLabel(q) {
+  const m = String(q || '').match(/Q([1-4])\s*FY\s*'?(\d{2,4})/i)
+  if (!m) return null
+  const fy = 2000 + Number(m[2].slice(-2)), qi = Number(m[1])
+  return `${['Jun', 'Sep', 'Dec', 'Mar'][qi - 1]} ${qi === 4 ? fy : fy - 1}`
+}
+
 const fyNum = fy => { const m = String(fy || '').match(/(\d{2,4})\s*$/); return m ? Number(m[1].slice(-2)) : null }
 
 /** Last reported fiscal year and its revenue, from the annual table. */
@@ -64,7 +72,8 @@ export async function readDocument({ text, title, data, sectorType, userKey }) {
     .map(w => ({ metric: w.metric, fiscalYear: w.fiscalYear || null, was: w.was || null, quote: String(w.quote || '').slice(0, 600) }))
   const notes = (Array.isArray(out.notes) ? out.notes : [])
     .filter(n => n?.text)
-    .map(n => ({ topic: String(n.topic || '').slice(0, 80), text: String(n.text).slice(0, 400), kind: n.kind || 'other', quote: String(n.quote || '').slice(0, 600) }))
+    .map(n => ({ topic: String(n.topic || '').slice(0, 80), text: String(n.text).slice(0, 400), kind: n.kind || 'other',
+      quarter: n.kind === 'temporary' ? quarterLabel(n.quarter) : null, quote: String(n.quote || '').slice(0, 600) }))
 
   return {
     doc: {

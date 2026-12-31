@@ -102,7 +102,7 @@ Return JSON: {"facts": [...], "withdrawn": [...], "notes": [...]}
 
 "withdrawn" — earlier guidance that management says will now be missed or is dropped: {"metric":"revenue"|"margin", "fiscalYear":"FY27", "was": "75% growth, 20-22% EBITDA"}
 
-"notes" — what matters for the estimate but carries no lever above: order book and visibility, one-off or temporary effects on a quarter, working-capital targets, mix shifts, consolidation of a subsidiary, listings, new products, competition and pricing. {"topic": short, "text": one or two sentences with the numbers stated, "kind":"visibility"|"temporary"|"working_capital"|"structure"|"product"|"competition"|"other"}
+"notes" — what matters for the estimate but carries no lever above: order book and visibility, one-off or temporary effects on a quarter, working-capital targets, mix shifts, consolidation of a subsidiary, listings, new products, competition and pricing. {"topic": short, "text": one or two sentences with the numbers stated, "kind":"visibility"|"temporary"|"working_capital"|"structure"|"product"|"competition"|"other", "quarter": "Q2 FY27" — for a temporary effect, the quarter it hit}
 
 Every item also carries "quote": the sentence(s) it came from, copied from the document.
 

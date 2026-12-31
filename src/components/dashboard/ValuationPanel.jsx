@@ -571,7 +571,8 @@ function Step({ n, title, children }) {
  * an append-only row, so today's number always carries its reasoning with it.
  */
 function EstimateRevisions({ state }) {
-  const { setQualInputs } = useApp()
+  const { setQualInputs, setTemporaryQuarter } = useApp()
+  const tempQuarters = new Set(state.data?.temporaryQuarters || [])
   const [open, setOpen] = useState(false)
   const [factOpen, setFactOpen] = useState(false)
   const [docOpen, setDocOpen] = useState(false)
@@ -956,6 +957,12 @@ function EstimateRevisions({ state }) {
                         <div key={i} className="text-[11px]">
                           <span className="text-slate-300">{n.topic}{n.kind === 'temporary' ? ' (temporary)' : ''}: </span>
                           <span className="text-slate-400">{n.text}</span>
+                          {n.kind === 'temporary' && n.quarter && (
+                            <button onClick={() => setTemporaryQuarter(n.quarter, !tempQuarters.has(n.quarter))}
+                              className="ml-1.5 text-accent hover:text-accent-light">
+                              {tempQuarters.has(n.quarter) ? `✓ ${n.quarter} left out of run-rates — undo` : `Leave ${n.quarter} out of run-rates`}
+                            </button>
+                          )}
                         </div>
                       ))}
                       {!doc.notesAdded && (

@@ -3,7 +3,7 @@
 import React, { useState } from 'react'
 import { usePositions } from '../../store/usePositions.js'
 import { useEstimate } from '../../store/useEstimate.js'
-import { assessDataQuality, hasAnyNormalization, activeValue } from '../../engine/dataQuality.js'
+import { assessDataQuality, activeValue } from '../../engine/dataQuality.js'
 import { saveDataResolution, listDataResolutions, listRecentTickers, recordSearch } from '../../utils/db.js'
 import { useApp } from '../../store/AppContext.jsx'
 import { deleteCached } from '../../utils/db.js'
@@ -139,7 +139,7 @@ export default function Header() {
 }
 
 function IdentityBar() {
-    const { state, overrideStage, setBasis, refreshPrice, refreshPriceHistory, setGrowthMethodOverride } = useApp()
+    const { state, overrideStage, refreshPrice, refreshPriceHistory, setGrowthMethodOverride } = useApp()
   const { data, ratioResult, stage } = state
   const [tableOpen, setTableOpen] = React.useState(false)
   // Which row a data-quality flag's "normalize this year →" link should
@@ -157,12 +157,10 @@ function IdentityBar() {
     table: f?.kind === 'balance-spike' ? 'balance' : f?.kind === 'cashflow-spike' ? 'cashflow' : 'income',
     field: f?.field || 'netProfit',
   })
-  const basis = data?.basis || 'reported'
   // No separate normalized table any more — whether the toggle shows at all
   // depends on whether ANYTHING has something to normalize: netProfit/eps
   // (manual or auto-derivable) or any of the other targets restated
   // through the restatement tool.
-  const hasNorm = hasAnyNormalization(data)
   const [refreshing, setRefreshing] = React.useState(false)
   const [fullRefreshing, setFullRefreshing] = React.useState(false)
   // Just the held-lots label; the actions themselves live in PositionFab.
@@ -305,16 +303,6 @@ function IdentityBar() {
           className="text-xs px-2 py-0.5 rounded border border-navy-700 text-slate-400 hover:text-accent hover:border-accent/50 transition-colors whitespace-nowrap">
           📋 Data table
         </button>
-        {hasNorm && (
-          <button onClick={() => setBasis(basis === 'normalized' ? 'reported' : 'normalized')}
-            title="Switch between as-reported and normalized figures"
-            className={`text-xs px-2 py-0.5 rounded border transition-colors whitespace-nowrap ${
-              basis === 'normalized'
-                ? 'border-accent bg-navy-800 text-white'
-                : 'border-navy-700 text-slate-400 hover:text-accent'}`}>
-            {basis === 'normalized' ? 'Normalized' : 'Reported'}
-          </button>
-        )}
         <DividendLine data={data} ratioResult={ratioResult} cur={cur} />
       </div>
 
