@@ -74,7 +74,11 @@ export default async function handler(req, res) {
   const userText = JSON.stringify({ symbol, name, businessSummary: businessSummary || null })
 
   try {
-    const r = await fetch(
+    // Grounded (Google Search) first. A key with no free Search allowance gets
+    // a quota 429 even on its first request of the day, while plain calls
+    // still work — so a quota refusal is retried once without Search, from
+    // the model's own knowledge, and the reply says so.
+    const call = (grounded) => fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${key}`,
       {
         method: 'POST',
@@ -82,13 +86,13 @@ export default async function handler(req, res) {
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
           contents: [{ role: 'user', parts: [{ text: `Find peer companies for:\n${userText}` }] }],
-          tools: [{ google_search: {} }],
+          ...(grounded ? { tools: [{ google_search: {} }] } : {}),
           generationConfig: { temperature: 0.2, ...thinkingConfigFor(MODEL, 4096) },
-          // responseMimeType omitted — incompatible with tools (grounding),
-          // same as api/erp.js and api/classifyBusiness.js's grounded path.
         }),
       })
-
+    let grounded = true
+    let r = await call(true)
+    if (r.status === 429) { grounded = false; r = await call(false) }
     const data = await r.json().catch(() => null)
     if (!r.ok) {
       const detail = geminiErrorDetail(data, r.status)
@@ -110,7 +114,8 @@ export default async function handler(req, res) {
       return res.status(200).json({ peers: null, error: 'unparseable', detail: 'the model did not return a usable peer list', raw: String(text).slice(0, 800) })
     }
 
-    return res.status(200).json({ peers: parsed })
+    return res.status(200).json({ peers: parsed, grounded,
+      ...(grounded ? {} : { note: "Google Search isn't available on this key's plan, so these come from the model's own knowledge, not a live search — check each one." }) })
   } catch (e) {
     console.warn('[suggestPeers] failed:', e?.message)
     return res.status(200).json({ peers: null, error: 'fetch_failed', detail: e?.message || 'unknown' })

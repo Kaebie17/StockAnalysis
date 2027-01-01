@@ -406,7 +406,7 @@ export async function suggestPeers({ ticker, name, meta, userKey, model = getAiM
   const targetName = String(name || '').trim().toLowerCase()
   const fp = suggestionFingerprint(name, meta?.businessSummary)
 
-  let filtered
+  let filtered, note = null
   if (!force) {
     const cached = await getPeerSuggestions(t)
     if (cached?.fingerprint === fp) filtered = cached.peers
@@ -427,6 +427,7 @@ export async function suggestPeers({ ticker, name, meta, userKey, model = getAiM
       // the target from naming ITSELF as a "peer" — guard it here, on both
       // symbol and name, since the model can return a candidate with no
       // symbol at all.
+      note = data.note || null
       filtered = data.peers.filter(p =>
         String(p.symbol || '').trim().toUpperCase() !== t &&
         String(p.name || '').trim().toLowerCase() !== targetName)
@@ -444,7 +445,7 @@ export async function suggestPeers({ ticker, name, meta, userKey, model = getAiM
   // Entries with no resolvable symbol still carry real info (name,
   // rationale) worth showing, just not confirmable/warmable yet.
   const unresolved = filtered.filter(p => !p.symbol)
-  return { peers: [...bySymbol.values(), ...unresolved], nseIndustry }
+  return { peers: [...bySymbol.values(), ...unresolved], nseIndustry, note }
 }
 
 // Writes the relationship bidirectionally — confirming Kaynes as Dixon's

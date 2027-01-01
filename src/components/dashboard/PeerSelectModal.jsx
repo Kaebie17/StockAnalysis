@@ -137,6 +137,8 @@ export default function PeerSelectModal({ open, onClose, ticker, name, meta, sec
     setDiscovering(false)
     if (res.nseIndustry !== undefined) setNseIndustry(res.nseIndustry)
     if (!res.peers) { setDiscoverError({ error: res.error, detail: res.detail }); return }
+    // Not an error: peers found without a live search — shown in the same spot.
+    if (res.note) setDiscoverError({ error: 'note', detail: res.note })
     setPeers(prev => mergeAiPeers(prev, res.peers))
   }
 
