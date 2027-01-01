@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { tagPastedRows } from '../../utils/pasteParser.js'
+import { tagPastedRows, isReportedCell } from '../../utils/pasteParser.js'
 import { readTable, tagLineItems } from '../../engine/sections.js'
 import { readFinancialWorkbook } from '../../utils/workbookImport.js'
 import WorkbookImport from './WorkbookImport.jsx'
@@ -197,7 +197,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
   // shows what will really happen, not just "is anything here already."
   const existingIsPasted = (tableType, year, field) => {
     const row = existingHistoryFor(tableType).find(r => r.year === year)
-    return row?.[field]?.status === 'pasted'
+    return isReportedCell(row?.[field])
   }
 
   const handleParseAll = () => {

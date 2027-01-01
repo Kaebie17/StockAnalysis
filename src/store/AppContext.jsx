@@ -1,5 +1,6 @@
 
 
+import { isReportedCell } from '../utils/pasteParser.js'
 import React, { createContext, useContext, useReducer, useCallback, useEffect, useRef } from 'react'
 import { fetchTicker } from '../api/orchestrator.js'
 import { normalize, applyDocFacts, migrateStoredData, migrateNormalizedTable } from '../engine/normalize.js'
@@ -197,7 +198,7 @@ export function reducer(s, a) {
           // not for shielding a Yahoo fallback from being replaced by the
           // real thing. Replace (`a.overwrite`) additionally overwrites a
           // prior paste too, for a genuine restatement/correction.
-          const existingIsPasted = merged[row.year][field]?.status === 'pasted'
+          const existingIsPasted = isReportedCell(merged[row.year][field])
           if (tagged?.value != null && (a.overwrite || !existingIsPasted)) {
             merged[row.year][field] = tagged
           }
@@ -225,7 +226,7 @@ export function reducer(s, a) {
       }
       const priorLines = (customFields || []).filter(f => f.line && f.table === a.tableType && !importKeys.has(f.key) && !SKIP_SECTIONS.has(f.section))
       const setByImport = (y, field) => a.taggedRows.some(r => r.year === y && r[field]?.value != null)
-      const yearHasItem = (y, section) => merged[y]?.[section]?.status === 'pasted' && !setByImport(y, section)
+      const yearHasItem = (y, section) => isReportedCell(merged[y]?.[section]) && !setByImport(y, section)
         || priorLines.some(f => f.section === section && merged[y]?.[f.key]?.value != null)
       const keepOld = {}                          // section → Set(year) whose existing breakdown stays (Gap fill)
       for (const [section, years] of Object.entries(importBySection)) {
@@ -250,7 +251,7 @@ export function reducer(s, a) {
         for (const [year, tagged] of Object.entries(values || {})) {
           if (keepOld[ln.section]?.has(year)) continue
           if (!merged[year]) merged[year] = { year }
-          const existingIsPasted = merged[year][ln.key]?.status === 'pasted'
+          const existingIsPasted = isReportedCell(merged[year][ln.key])
           if (tagged?.value != null && (a.overwrite || !existingIsPasted)) merged[year][ln.key] = tagged
         }
       }

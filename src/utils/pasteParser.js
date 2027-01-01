@@ -681,4 +681,12 @@ export function parseRestatementRows(text) {
   return { years, rows, warnings }
 }
 
-
+/**
+ * Figures Gap fill never overwrites: reported ones — pasted or imported
+ * (hand edits are stored the same way), fetched from Screener on first load
+ * ('source'), read from a document, or built from the year's own lines.
+ * What it does replace: estimates — 'calculated', 'derived', Yahoo's
+ * 'cross-source' stand-ins, 'auto'.
+ */
+export const REPORTED_STATUSES = new Set(['pasted', 'source', 'document', 'fromLines'])
+export const isReportedCell = cell => cell?.value != null && REPORTED_STATUSES.has(cell.status)
