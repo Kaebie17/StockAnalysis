@@ -41,8 +41,10 @@ export function readShp(text) {
   const all = facts(text)
   if (!all.length) return null
   const one = tag => all.find(f => f.tag === tag)?.raw || null
-  const date = one('DateOfReport')?.match(/(\d{1,2})-(\d{1,2})-(\d{4})/)
-  const asOf = date ? `${MON[Number(date[2]) - 1]} ${date[3]}` : null
+  // Filed as 30-09-2026 or 2026-09-30; else the filing's own instant.
+  const raw = one('DateOfReport') || text.match(/<(?:xbrli:)?instant>(\d{4}-\d{2}-\d{2})</)?.[1] || ''
+  const iso = raw.match(/(\d{4})-(\d{1,2})-(\d{1,2})/), dmy = raw.match(/(\d{1,2})-(\d{1,2})-(\d{4})/)
+  const asOf = iso ? `${MON[Number(iso[2]) - 1]} ${iso[1]}` : dmy ? `${MON[Number(dmy[2]) - 1]} ${dmy[3]}` : null
 
   const prom = all.filter(f => PROMOTER_CTX.test(f.ctx || ''))
   const val = test => { const f = prom.find(x => test(x.tag) && num(x) != null); return f ? num(f) : null }
@@ -58,12 +60,21 @@ export function readShp(text) {
   const declared = one('WhetherAnySharesHeldByPromotersAreEncumberedUnderPledged')
   const saysNone = declared != null && /^(no|false)$/i.test(declared.trim())
 
+  // Foreign and domestic institutions' share of the company, % (filed as a fraction).
+  const catPct = ctxRe => {
+    const f = all.find(x => x.tag === 'ShareholdingAsAPercentageOfTotalNumberOfShares' && ctxRe.test(x.ctx || ''))
+    const v = f ? num(f) : null
+    return v == null ? null : Math.round((v <= 1 ? v * 100 : v) * 100) / 100
+  }
+  const fiiPct = catPct(/^InstitutionsForeign_?ContextI$/i)
+  const diiPct = catPct(/^InstitutionsDomestic_?ContextI$/i)
+
   const pctOf = n => (n != null && shares > 0 ? Math.round((n / shares) * 10000) / 100 : null)
   const pledgePct = pctOf(pledged) ?? (saysNone ? 0 : null)
   return {
     asOf, company: one('NameOfTheCompany'), symbol: one('Symbol'),
     promoterPct: promoterPct != null ? Math.round(promoterPct * 100) / 100 : null,
-    pledgePct, encumberedPct: pctOf(encumbered),
+    pledgePct, encumberedPct: pctOf(encumbered), fiiPct, diiPct,
     pledgeDeclared: declared,
   }
 }

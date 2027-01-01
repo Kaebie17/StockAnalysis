@@ -152,13 +152,13 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
       const r = t.shp
       const patch = {}
       if (r.pledgePct != null && r.asOf) patch.arData = addPledgeRow(arData, { asOf: r.asOf, pct: r.pledgePct, source: 'Shareholding pattern filing' })
-      // The filing's promoter holding fills its quarter when Screener's table lacks it.
-      const prev = appState.holdingsData
-      if (r.promoterPct != null && r.asOf && !prev?.promoterSeries?.some(p => p.q === r.asOf)) {
-        const series = [...(prev?.promoterSeries || []), { q: r.asOf, pct: r.promoterPct }]
-          .sort((a, b) => Date.parse(`1 ${a.q}`) - Date.parse(`1 ${b.q}`))
-        patch.holdingsData = { ...(prev || { fiiSeries: [], diiSeries: [] }), promoterSeries: series,
-          quarters: series.map(p => p.q), savedAt: Date.now() }
+      // The filing's holdings fill their quarter where Screener's table lacks it.
+      const prev = appState.holdingsData || { promoterSeries: [], fiiSeries: [], diiSeries: [] }
+      const fill = (series = [], pct) => (pct == null || !r.asOf || series.some(p => p.q === r.asOf) ? series
+        : [...series, { q: r.asOf, pct }].sort((a, b) => Date.parse(`1 ${a.q}`) - Date.parse(`1 ${b.q}`)))
+      const next = { promoterSeries: fill(prev.promoterSeries, r.promoterPct), fiiSeries: fill(prev.fiiSeries, r.fiiPct), diiSeries: fill(prev.diiSeries, r.diiPct) }
+      if (['promoterSeries', 'fiiSeries', 'diiSeries'].some(k => next[k] !== (prev[k] || []))) {
+        patch.holdingsData = { ...prev, ...next, quarters: next.promoterSeries.map(p => p.q), savedAt: Date.now() }
       }
       if (Object.keys(patch).length) setQualInputs(patch)
     }

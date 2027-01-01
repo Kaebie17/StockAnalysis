@@ -306,7 +306,9 @@ function HoldingsPreview({ t }) {
     return (
       <div className="text-xs text-slate-300 space-y-1">
         <div>As of <span className="text-white">{r.asOf || 'unknown date'}</span>{r.company ? ` · ${r.company}` : ''}</div>
-        <div>Promoter holding: <span className="text-white">{r.promoterPct != null ? `${r.promoterPct}%` : '—'}</span></div>
+        <div>Promoter holding: <span className="text-white">{r.promoterPct != null ? `${r.promoterPct}%` : '—'}</span>
+          {r.fiiPct != null && <> · FIIs <span className="text-white">{r.fiiPct}%</span></>}
+          {r.diiPct != null && <> · DIIs <span className="text-white">{r.diiPct}%</span></>}</div>
         <div>Promoter shares pledged: <span className="text-white">{r.pledgePct != null ? `${r.pledgePct}%` : 'not in the filing'}</span>
           {r.pledgePct === 0 && /^(no|false)$/i.test(r.pledgeDeclared || '') && <span className="text-slate-500"> (declared none)</span>}</div>
         {r.encumberedPct != null && <div>All encumbrances: <span className="text-white">{r.encumberedPct}%</span></div>}
