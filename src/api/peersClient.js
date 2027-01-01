@@ -404,12 +404,13 @@ export async function suggestPeers({ ticker, name, meta, userKey, model = getAiM
   const nseIndustry = await ownNseIndustry(ticker)   // display-only, not sent to the AI
   const t = String(ticker || '').trim().toUpperCase()
   const targetName = String(name || '').trim().toLowerCase()
-  const fp = suggestionFingerprint(name, meta?.businessSummary)
+  // The model is part of the saved list: a different model searches afresh.
+  const fp = suggestionFingerprint(name, meta?.businessSummary) + '|' + (model || '')
 
   let filtered, note = null
   if (!force) {
     const cached = await getPeerSuggestions(t)
-    if (cached?.fingerprint === fp) filtered = cached.peers
+    if (cached?.fingerprint === fp) { filtered = cached.peers; note = cached.note || null }
   }
 
   if (!filtered) {
@@ -431,7 +432,7 @@ export async function suggestPeers({ ticker, name, meta, userKey, model = getAiM
       filtered = data.peers.filter(p =>
         String(p.symbol || '').trim().toUpperCase() !== t &&
         String(p.name || '').trim().toLowerCase() !== targetName)
-      savePeerSuggestions({ symbol: t, name, peers: filtered, fingerprint: fp, model, generatedAt: Date.now() }).catch(() => {})
+      savePeerSuggestions({ symbol: t, name, peers: filtered, fingerprint: fp, model, note, generatedAt: Date.now() }).catch(() => {})
     } catch (e) {
       return { peers: null, error: 'fetch_failed', detail: e?.message, nseIndustry }
     }

@@ -131,9 +131,9 @@ export default function PeerSelectModal({ open, onClose, ticker, name, meta, sec
 
   // The actual discovery step — asks Gemini directly for real peer
   // companies. Only ever runs on this explicit click.
-  const runDiscover = async () => {
+  const runDiscover = async (force = false) => {
     setDiscovering(true); setDiscoverError(null)
-    const res = await suggestPeers({ ticker, name, meta, userKey: getAiKey() })
+    const res = await suggestPeers({ ticker, name, meta, userKey: getAiKey(), force })
     setDiscovering(false)
     if (res.nseIndustry !== undefined) setNseIndustry(res.nseIndustry)
     if (!res.peers) { setDiscoverError({ error: res.error, detail: res.detail }); return }
@@ -233,16 +233,23 @@ export default function PeerSelectModal({ open, onClose, ticker, name, meta, sec
             Ask AI to name real peer companies directly — uses your Gemini key, and confirming a match saves it
             both ways, so {name || ticker}'s peers already show up on their own pages too.
           </p>
-          <button onClick={runDiscover} disabled={discovering}
-            className="text-[11px] font-medium text-accent hover:text-accent-light disabled:opacity-50">
-            {discovering ? 'Discovering…' : '✨ Discover peers with AI'}
-          </button>
+          <div className="flex items-center gap-3">
+            <button onClick={() => runDiscover(false)} disabled={discovering}
+              className="text-[11px] font-medium text-accent hover:text-accent-light disabled:opacity-50">
+              {discovering ? 'Discovering…' : '✨ Discover peers with AI'}
+            </button>
+            {/* The list is saved per model; this asks again anyway. */}
+            <button onClick={() => runDiscover(true)} disabled={discovering}
+              className="text-[11px] text-slate-500 hover:text-slate-300 disabled:opacity-50">
+              ↻ Search again
+            </button>
+          </div>
           {nseIndustry !== undefined && (
             <p className="text-[10px] text-slate-600">
               {nseIndustry ? `NSE labels this "${nseIndustry}" (shown for comparison only — not sent to the AI)` : 'Not a member of any NSE sectoral index.'}
             </p>
           )}
-          {discoverError && <p className="text-[10px] text-bear">{discoverError.detail || discoverError.error}</p>}
+          {discoverError && <p className={`text-[10px] ${discoverError.error === 'note' ? 'text-neutral' : 'text-bear'}`}>{discoverError.detail || discoverError.error}</p>}
         </div>
 
         <button onClick={() => setShowEnrich(s => !s)} className="text-[10px] text-slate-500 hover:text-slate-300">
