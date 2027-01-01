@@ -391,7 +391,18 @@ export function justifiedMultiples(ratioResult, opts = {}) {
   // (cost of equity − g), with the through-the-cycle ROE and long-term growth
   // — how their book is valued (Damodaran, financial service firms). Their
   // ROE×retention growth is a cycle position, not a rate held forever.
-  if (roe != null && cycle && r > terminalG) {
+  if (roe != null && cycle && r > terminalG && advantageYears != null) {
+    // With the moat applied: the through-cycle ROE holds for the moat's
+    // advantage period, fading to the cost of equity, instead of forever.
+    const pb = twoStagePbMultiple({ roeStart: roe, g1: (roe / 100) * retention, r, years: advantageYears, terminalG })
+    if (pb > 0 && isFinite(pb)) {
+      forms.pb = {
+        multiple: round(pb, 2), basis: 'pb', tier: TIER.DERIVED, label: 'Justified P/B (moat advantage period)', stableGrowth: true,
+        steps: [`ROE ${round(roe, 1)}% (${cycle.source}) for the moat's ${advantageYears}-year advantage period, fading to the ${round(r * 100, 1)}% cost of equity`,
+          `Growth fades from ${round(roe * retention, 1)}% (ROE × ${round(retention * 100, 0)}% retained) to ${round(terminalG * 100, 1)}% over the same years`],
+      }
+    }
+  } else if (roe != null && cycle && r > terminalG) {
     const pb = (roe / 100 - terminalG) / (r - terminalG)
     if (pb > 0 && isFinite(pb)) {
       forms.pb = {
