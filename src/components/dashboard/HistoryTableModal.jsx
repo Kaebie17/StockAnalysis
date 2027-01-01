@@ -1643,18 +1643,19 @@ function GroupRow({ colSpan, onDropLine, section, children }) {
 // NSE's filing pages for this company, where each filing's XBRL (.xml) is
 // downloaded; the file then goes into Add more history.
 const NSE_FILINGS = [
-  ['Results', 'corporate-filings-financial-results'],
+  ['Results', 'corporate-integrated-filing?integratedType=integratedfilingfinancials'],
   ['Annual reports', 'corporate-filings-annual-reports'],
   ['Shareholding', 'corporate-filings-shareholding-pattern'],
 ]
 function NseFilingLinks({ ticker }) {
   const sym = String(ticker || '').replace(/\.(NS|BO)$/i, '').toUpperCase()
-  const q = sym && !/^\d+$/.test(sym) ? `?symbol=${encodeURIComponent(sym)}` : ''
+  const symParam = sym && !/^\d+$/.test(sym) ? `symbol=${encodeURIComponent(sym)}` : ''
+  const href = path => `https://www.nseindia.in/companies-listing/${path}${symParam ? (path.includes('?') ? '&' : '?') + symParam : ''}`
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
       <span className="text-slate-500">NSE filings (XBRL):</span>
       {NSE_FILINGS.map(([label, path]) => (
-        <a key={path} href={`https://www.nseindia.com/companies-listing/${path}${q}`} target="_blank" rel="noopener noreferrer"
+        <a key={path} href={href(path)} target="_blank" rel="noopener noreferrer"
           className="text-accent hover:text-accent-light">{label} ↗</a>
       ))}
       <span className="text-[11px] text-slate-600">download the XBRL file, then upload it in Add more history</span>
