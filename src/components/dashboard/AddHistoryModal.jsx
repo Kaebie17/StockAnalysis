@@ -7,7 +7,7 @@ import { splitScreenerPage, screenerWorkbook } from '../../utils/screenerPage.js
 import { bookmarkletFor } from '../../utils/bookmarklet.js'
 import { readXbrl, isXbrl } from '../../utils/xbrlImport.js'
 import { readShp, isShp } from '../../utils/shpImport.js'
-import { addPledgeRow } from '../../engine/reconcileDocs.js'
+import { addPledgeRow, addRptRow } from '../../engine/reconcileDocs.js'
 import { expandHints as expandersFor, METRICS } from '../../engine/metrics.js'
 import { parseHoldings } from '../../engine/parseHoldings.js'
 import { useApp } from '../../store/AppContext.jsx'
@@ -298,9 +298,11 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
           <WorkbookImport workbook={workbook} isInr={pasteScale(currency, ticker) === 1e7}
             existingVal={existingVal} existingIsPasted={existingIsPasted}
             onCancel={() => setWorkbook(null)}
-            onApply={(items, replace, holdings) => {
+            onApply={(items, replace, extras = []) => {
               for (const it of items) onApplyAll(it.type, it.rows, { overwrite: replace, lines: it.lines })
-              if (holdings) applyHoldings(holdings)
+              for (const t of extras) t.kind === 'rpt'
+                ? setQualInputs({ arData: addRptRow(appState.arData, t.rpt) })
+                : applyHoldings(t)
               setWorkbook(null); setApplied(true)
             }} />
         ) : !applied ? (

@@ -124,6 +124,18 @@ export function addPledgeRow(existing, { asOf, pct, source }) {
   return out
 }
 
+// A related-party reading from a results filing's XBRL (rptImport.js), by
+// period, with the money split by direction.
+export function addRptRow(existing, r, source = 'Results filing') {
+  const out = { ...emptyArData(), ...(existing || {}) }
+  out.rptTrend = upsertRow(out.rptTrend, {
+    asOf: r.asOf, present: true, source,
+    pctOfRevenue: r.tradePct, tradePct: r.tradePct, outflowPct: r.outflowPct, royaltyPct: r.royaltyPct,
+    fundingClosing: Math.round(r.totals.funding.closing), treasuryClosing: Math.round(r.totals.treasury.closing),
+  })
+  return out
+}
+
 function upsertRow(rows, row) {
   const list = (rows || []).filter(r => !sameAsOf(r.asOf, row.asOf))
   list.push(row)

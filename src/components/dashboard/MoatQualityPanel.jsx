@@ -210,7 +210,9 @@ function QualitativeContext({ arData }) {
       {rpt.length > 0 && (
         <div className="text-xs">
           <span className="text-slate-500">Related-party trend: </span>
-          <span className="text-slate-300">{rpt.map(r => `${r.asOf}: ${r.pctOfRevenue != null ? r.pctOfRevenue + '%' : 'disclosed'}`).join(' → ')}</span>
+          <span className="text-slate-300">{rpt.map(r => `${r.asOf}: ${r.outflowPct != null
+            ? `out ${r.outflowPct}% of net worth, trade ${r.tradePct}% of revenue`
+            : r.pctOfRevenue != null ? r.pctOfRevenue + '% of revenue' : 'disclosed'}`).join(' → ')}</span>
         </div>
       )}
     </div>

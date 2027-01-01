@@ -22,7 +22,7 @@ export default function WorkbookImport({
   const { tables } = workbook
   const [page, setPage] = useState(0)                 // tables.length = review page
   const [settings, setSettings] = useState(() =>
-    Object.fromEntries(tables.map(t => [t.id, { type: t.kind === 'holdings' ? 'holdings' : t.type, unit: t.unit || 'crore' }])))
+    Object.fromEntries(tables.map(t => [t.id, { type: t.kind || t.type, unit: t.unit || 'crore' }])))
   const [mode, setMode] = useState('gapFill')
 
   const display = isInr ? { value: 1e7, label: '₹ Cr' } : { value: 1e6, label: 'million' }
@@ -30,7 +30,7 @@ export default function WorkbookImport({
 
   const parsed = Object.fromEntries(tables.map(t => {
     const { type, unit } = settings[t.id]
-    if (type === 'skip' || t.kind === 'holdings') return [t.id, null]
+    if (type === 'skip' || t.kind) return [t.id, null]
     const r = readTable(t.fixedText || tableToText(t), type, t.readOpts || {})
     const scale = UNITS[unit]?.value ?? 1
     // Median ratio of this sheet's figure to the app's own, over overlapping periods.
@@ -52,10 +52,10 @@ export default function WorkbookImport({
     return [t.id, { ...r, previewRows: rows, fromLines, scale, ratio }]
   }))
 
-  const included = tables.filter(t => t.kind !== 'holdings' && settings[t.id].type !== 'skip' && (parsed[t.id]?.matchedCount > 0 || parsed[t.id]?.lineItems?.length > 0))
-  // Shareholding (Screener's table or an NSE filing): its own page, imported or not.
-  const holdings = tables.find(t => t.kind === 'holdings' && settings[t.id].type !== 'skip') || null
-  const applyCount = included.length + (holdings ? 1 : 0)
+  const included = tables.filter(t => !t.kind && settings[t.id].type !== 'skip' && (parsed[t.id]?.matchedCount > 0 || parsed[t.id]?.lineItems?.length > 0))
+  // Shareholding and related-party pages: imported or not, each on its own.
+  const extras = tables.filter(t => t.kind && settings[t.id].type !== 'skip')
+  const applyCount = included.length + extras.length
   const dupes = Object.entries(included.reduce((acc, t) => ({ ...acc, [settings[t.id].type]: (acc[settings[t.id].type] || 0) + 1 }), {}))
     .filter(([, n]) => n > 1).map(([type]) => TYPES[type])
 
@@ -67,7 +67,7 @@ export default function WorkbookImport({
       type: settings[t.id].type,
       rows: tagPastedRows(parsed[t.id].rows, settings[t.id].type, { scale: parsed[t.id].scale }),
       lines: tagLineItems(parsed[t.id].lineItems, parsed[t.id].scale),
-    })), mode === 'replace', holdings)
+    })), mode === 'replace', extras)
   }
 
   const steps = (
@@ -113,14 +113,14 @@ export default function WorkbookImport({
         <div className="space-y-1.5">
           {tables.map((t, i) => {
             const s = settings[t.id], r = parsed[t.id]
-            if (t.kind === 'holdings') {
+            if (t.kind) {
               const on = s.type !== 'skip'
               return (
                 <button key={t.id} onClick={() => setPage(i)}
                   className="w-full text-left rounded-lg bg-navy-800/40 hover:bg-navy-800 px-3 py-2 text-xs flex items-center gap-2">
                   <span className={on ? 'text-bull' : 'text-slate-600'}>{on ? '✓' : '—'}</span>
                   <span className="flex-1 min-w-0 truncate text-slate-300">{t.sheet} · {t.title}</span>
-                  <span className="text-slate-400 shrink-0">{on ? holdingsSummary(t) : 'not imported'}</span>
+                  <span className="text-slate-400 shrink-0">{on ? (t.kind === 'rpt' ? rptSummary(t.rpt) : holdingsSummary(t)) : 'not imported'}</span>
                 </button>
               )
             }
@@ -167,7 +167,7 @@ export default function WorkbookImport({
   // ── One table per page ─────────────────────────────────────────────────────
   const t = tables[page]
   const s = settings[t.id]
-  if (t.kind === 'holdings') {
+  if (t.kind) {
     return (
       <div className="space-y-3">
         {steps}
@@ -180,13 +180,13 @@ export default function WorkbookImport({
           <span>This table is</span>
           <select value={s.type} onChange={e => set(t.id, { type: e.target.value })}
             className="input-field text-xs bg-navy-900 w-full">
-            <option value="holdings">Shareholding</option>
+            <option value={t.kind}>{t.kind === 'rpt' ? 'Related-party transactions' : 'Shareholding'}</option>
             <option value="skip">Don't import</option>
           </select>
         </label>
         {s.type === 'skip'
           ? <p className="text-xs text-slate-500">Not imported.</p>
-          : <HoldingsPreview t={t} />}
+          : t.kind === 'rpt' ? <RptPreview r={t.rpt} /> : <HoldingsPreview t={t} />}
         {nav}
       </div>
     )
@@ -334,6 +334,50 @@ function HoldingsPreview({ t }) {
         </tbody>
       </table>
       <p className="text-[10px] text-slate-600 mt-1">Latest {qs.length} quarters shown; all {h.promoterSeries.length} are imported.</p>
+    </div>
+  )
+}
+
+const CAT_LABEL = {
+  funding: 'Funding from the group — not scored', treasury: 'Deposits / bank balances with the group — not scored',
+  outflow: 'Money out to the group — against net worth', trade: 'Trading with the group — against revenue',
+  royalty: 'Royalty / brand fees — against revenue', people: 'Directors, managers, staff funds, CSR — not scored',
+  other: 'Other — not scored',
+}
+const cr = v => (v == null ? '—' : Math.round(v).toLocaleString('en-IN'))
+
+function rptSummary(r) {
+  return `out ${r.outflowPct ?? '—'}% of net worth · trade ${r.tradePct ?? '—'}% of revenue`
+}
+
+// A results filing's related-party transactions, grouped by which way the money moves.
+function RptPreview({ r }) {
+  const cats = Object.keys(CAT_LABEL).filter(c => r.rows.some(x => x.category === c))
+  return (
+    <div className="text-xs space-y-2">
+      <div className="text-slate-300 space-y-0.5">
+        <div>Money out to the group: <span className="text-white">{r.outflowPct ?? '—'}%</span> of net worth (flag above 5%)</div>
+        <div>Trading with the group: <span className="text-white">{r.tradePct ?? '—'}%</span> of revenue (flag above 10%)</div>
+        {r.royaltyPct > 0 && <div>Royalty to the group: <span className="text-white">{r.royaltyPct}%</span> of revenue (flag above 2%)</div>}
+        <div className="text-slate-500">Against this filing's {r.asOf || ''} revenue ₹{cr(r.revenue)} Cr and net worth ₹{cr(r.netWorth)} Cr.</div>
+      </div>
+      {cats.map(c => (
+        <div key={c}>
+          <div className="text-[11px] text-slate-400">{CAT_LABEL[c]}</div>
+          <table className="w-full text-[11px]">
+            <tbody>
+              {r.rows.filter(x => x.category === c).map(x => (
+                <tr key={x.n} className="border-b border-navy-800/50">
+                  <td className="py-0.5 pr-2 text-slate-300">{x.counterparty}<span className="text-slate-500"> · {x.details || x.type}</span></td>
+                  <td className="py-0.5 text-right font-mono text-slate-300 whitespace-nowrap" title="During the period">{cr(x.amount)}</td>
+                  <td className="py-0.5 pl-2 text-right font-mono text-slate-500 whitespace-nowrap" title="Balance at period end">{x.closing != null ? cr(x.closing) : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
+      <p className="text-[10px] text-slate-600">₹ Cr: during the period · balance at period end. It feeds the related-party check in Quality &amp; Moat.</p>
     </div>
   )
 }

@@ -95,6 +95,8 @@ const humanize = tag => tag.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-
   .toLowerCase().replace(/^./, c => c.toUpperCase())
 const unescape = s => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim()
 
+import { readRpt } from './rptImport.js'
+
 export function isXbrl(text) {
   return /<(?:xbrli:)?xbrl[\s>]/.test(String(text).slice(0, 5000))
 }
@@ -218,5 +220,8 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
   const note = left.length
     ? `Not imported: ${left.join(' and ')}. The app keeps the balance sheet and cash flow by financial year and the P&L by year and quarter.`
     : null
+  // Related-party transactions (results / integrated filings list them one by one).
+  const rpt = readRpt(xml)
+  if (rpt) out.push({ id: 'xbrl-rpt', kind: 'rpt', sheet: 'XBRL', title: `Related-party transactions${rpt.asOf ? ` · ${rpt.asOf}` : ''}`, rpt })
   return { source: 'xbrl', company, basis, fileName, tables: out, ignored: 0, note }
 }

@@ -33,6 +33,9 @@ import { latest } from './reconcileDocs.js'
 export const MQ_CONFIG = {
   roce:   { veryWide: 25, wide: 20, narrow: 12, hitPct: 80 },
   roe:    { high: 18, ok: 12, hitPct: 70 },
+  // Lenders' moat is read from ROE: capital employed (ROCE) counts borrowed
+  // money, which is a lender's raw material, not its investment.
+  lenderRoe: { veryWide: 25, wide: 18, narrow: 12, hitPct: 80 },
   fcfConv:{ high: 70, ok: 40 },
   de:     { low: 0.5, high: 1.5 },
   icr:    { strong: 8, ok: 4 },
@@ -118,13 +121,14 @@ export function assessMoatQuality(data, ratioResult, opts = {}) {
   const pledge = lp ? { last: round(lp.pct, 1), asOf: lp.asOf, high: lp.pct > 20, dir: pledgeDir(arData.pledgeTrend) } : null
   const promoterTrend = holdings?.promoterSeries?.length ? trendSignal(holdings.promoterSeries) : null
   const lr = latest(arData?.rptTrend)
-  const rptSignal = lr
-    ? { present: true, level: lr.pctOfRevenue, asOf: lr.asOf, heavy: (lr.pctOfRevenue ?? 0) > 10 }
-    : arData?.lastDoc ? { present: false, heavy: false } : null
+  const rptSignal = lr ? rptReading(lr) : arData?.lastDoc ? { present: false, heavy: false } : null
   if (!pledge || !rptSignal) flags.push('governance_locked')
 
   // ── MOAT tier (ROCE level+consistency + margin trend) ───────────────────────
-  const moat = deriveMoat({ roce, gm, om, config, costOfCapital })
+  const moat = isLender
+    ? deriveMoat({ roce: roe, gm: { trend: null }, om: { trend: null }, config: { roce: config.lenderRoe }, costOfCapital,
+        measure: 'ROE', steadiness: lenderSteadiness(npa, nm) })
+    : deriveMoat({ roce, gm, om, config, costOfCapital })
   if (moatOverride?.tier) {
     moat.tier = moatOverride.tier
     moat.source = 'override'
@@ -267,7 +271,20 @@ function trendSignal(series) {
 // independent number for the same kind of question.
 const MIN_CONSISTENCY_SAMPLE = 3
 
-function deriveMoat({ roce, gm, om, config, costOfCapital = null }) {
+// What stands in for the margin trend in a lender's moat: asset quality not
+// worsening (NPA), else the net-margin trend.
+function lenderSteadiness(npa, nm) {
+  const net = npa?.net ?? npa?.gross, prev = npa?.net != null ? npa.netYearAgo : npa?.grossYearAgo
+  if (net != null && prev != null) {
+    const rising = net - prev >= NPA.trendPts
+    return { ok: !rising, text: `Asset quality ${rising ? 'worsening' : 'steady or improving'} (NPA ${prev}% → ${net}%)` }
+  }
+  return { ok: nm.trend === 'expanding' || nm.trend === 'stable', text: `Net margin ${nm.trend || 'n/a'}` }
+}
+
+// measure: which return the moat is read from (ROCE; ROE for lenders).
+// steadiness: { ok, text } replacing the margin trend (lenders).
+function deriveMoat({ roce, gm, om, config, costOfCapital = null, measure = 'ROCE', steadiness = null }) {
   const ev = []
   const rc = config.roce
   const level = roce.median
@@ -280,11 +297,11 @@ function deriveMoat({ roce, gm, om, config, costOfCapital = null }) {
   // not competitive position. Falls back to operating margin's trend only
   // when gross margin data isn't available at all.
   const marginTrend = gm.trend || om.trend
-  const marginOk = marginTrend === 'expanding' || marginTrend === 'stable'
+  const marginOk = steadiness ? steadiness.ok : marginTrend === 'expanding' || marginTrend === 'stable'
 
   if (level == null) {
     return { tier: 'None', veryWideEligible: false, source: 'computed',
-             evidence: [{ ok: false, text: 'ROCE series unavailable — moat cannot be evidenced from returns.' }] }
+             evidence: [{ ok: false, text: `${measure} series unavailable — moat cannot be evidenced from returns.` }] }
   }
 
   // Floor is this company's own cost of capital when known — a moat means
@@ -293,18 +310,18 @@ function deriveMoat({ roce, gm, om, config, costOfCapital = null }) {
   // Falls back to the flat config floor only when WACC isn't available.
   const floor = costOfCapital ?? rc.narrow
 
-  ev.push({ ok: level >= rc.wide, text: `ROCE median ${level}% (${roce.n} yrs)` })
+  ev.push({ ok: level >= rc.wide, text: `${measure} median ${level}% (${roce.n} yrs)` })
   if (!consistentConfirmed) {
-    ev.push({ ok: null, text: `Only ${roce.n} year${roce.n === 1 ? '' : 's'} of ROCE history — too few to confirm consistency` })
+    ev.push({ ok: null, text: `Only ${roce.n} year${roce.n === 1 ? '' : 's'} of ${measure} history — too few to confirm consistency` })
   } else {
-    ev.push({ ok: consistent >= rc.hitPct, text: `ROCE ≥ ${round(floor, 1)}% in ${consistent}% of years` })
+    ev.push({ ok: consistent >= rc.hitPct, text: `${measure} ≥ ${round(floor, 1)}% in ${consistent}% of years` })
   }
-  ev.push({ ok: marginOk, text: `Gross/operating margin ${marginTrend || 'n/a'}` })
+  ev.push({ ok: marginOk, text: steadiness ? steadiness.text : `Gross/operating margin ${marginTrend || 'n/a'}` })
 
   let tier, veryWideEligible = false
   if (consistentConfirmed && level >= rc.wide && consistent >= rc.hitPct && marginOk) {
     tier = 'Wide'
-    if (level >= rc.veryWide && consistent >= 90 && gm.trend !== 'contracting') {
+    if (level >= rc.veryWide && consistent >= 90 && gm.trend !== 'contracting' && marginOk) {
       veryWideEligible = true   // numbers qualify; needs qualitative overlay to elevate
     }
   } else if (level >= floor) {
@@ -316,6 +333,33 @@ function deriveMoat({ roce, gm, om, config, costOfCapital = null }) {
     tier = 'None'
   }
   return { tier, veryWideEligible, source: 'computed', evidence: ev }
+}
+
+// Related-party bands. Money going out to the group (loans, advances,
+// investments, guarantees) against net worth is the leakage analysts look
+// for; trading with the group against revenue is dependence / transfer
+// pricing; royalty to the promoter against revenue. Funding from the group
+// (a parent bank lending to its card company) is shown, not scored.
+const RPT = { outflowPctNetWorth: 5, tradePctRevenue: 10, royaltyPctRevenue: 2 }
+const crore = v => `₹${Math.round(v).toLocaleString('en-IN')} Cr`
+
+function rptReading(r) {
+  if (r.outflowPct == null && r.tradePct == null) {   // an annual report's single figure
+    return { present: true, level: r.pctOfRevenue, asOf: r.asOf, heavy: (r.pctOfRevenue ?? 0) > 10 }
+  }
+  const out = r.outflowPct ?? 0, trade = r.tradePct ?? 0, roy = r.royaltyPct ?? 0
+  const heavy = out > RPT.outflowPctNetWorth || trade > RPT.tradePctRevenue || roy > RPT.royaltyPctRevenue
+  const parts = [
+    `money out to the group ${out}% of net worth`,
+    `trading with it ${trade}% of revenue`,
+    roy > 0 && `royalty ${roy}% of revenue`,
+    r.fundingClosing > 0 && `funding from it ${crore(r.fundingClosing)} (not scored)`,
+  ].filter(Boolean)
+  return {
+    present: true, level: r.tradePct, asOf: r.asOf, heavy,
+    critical: out > RPT.outflowPctNetWorth,               // leakage is the serious one
+    text: `Related party: ${parts.join(' · ')}${r.asOf ? ` (${r.asOf})` : ''}`,
+  }
 }
 
 // Asset quality for lenders: Screener's quarterly Gross / Net NPA % rows
@@ -435,17 +479,17 @@ function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSi
       const ok = !rptSignal.heavy
       const rptText = rptSignal.present === false
         ? 'No material related-party transactions'
-        : `Related-party ${rptSignal.level != null ? rptSignal.level + '% of revenue' : 'disclosed'}${rptSignal.asOf ? ` · as of ${rptSignal.asOf}` : ''}`
+        : rptSignal.text || `Related-party ${rptSignal.level != null ? rptSignal.level + '% of revenue' : 'disclosed'}${rptSignal.asOf ? ` · as of ${rptSignal.asOf}` : ''}`
       ev.push({ ok, text: rptText })
       // Was only ever penalised when heavy, never rewarded when clean — the
       // checkmark still said ✓ for a clean reading, but nothing counted it
       // toward `good`. Made symmetric with the pledge check right above,
       // which already rewards a clean reading the same way it penalises a
       // bad one.
-      rptSignal.heavy ? (bad++, critical++) : good++
+      rptSignal.heavy ? (bad++, rptSignal.critical !== false && critical++) : good++
     }
     if (!pledge) ev.push({ ok: null, text: '🔒 Promoter pledge pending: upload the NSE shareholding-pattern XBRL, or read an annual report' })
-    if (!rptSignal) ev.push({ ok: null, text: '🔒 Related-party transactions pending: read an annual report' })
+    if (!rptSignal) ev.push({ ok: null, text: '🔒 Related-party transactions pending: upload a results filing XBRL (NSE Results), or read an annual report' })
   }
 
   // Low used to trigger on a flat `bad >= 2` regardless of how many signals
