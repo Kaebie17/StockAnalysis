@@ -132,7 +132,7 @@ export function assessMoatQuality(data, ratioResult, opts = {}) {
   // ── QUALITY tier (your High/Medium/Low table) ───────────────────────────────
   const quality = deriveQuality({
     roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSignal, bothPresent, config,
-    sectorType, costOfCapital,
+    sectorType, costOfCapital, npa: npaSignal(data),
   })
 
   // ── Implication (pure lookup on Moat × Quality) ─────────────────────────────
@@ -316,8 +316,28 @@ function deriveMoat({ roce, gm, om, config, costOfCapital = null }) {
   return { tier, veryWideEligible, source: 'computed', evidence: ev }
 }
 
+// Asset quality for lenders: Screener's quarterly Gross / Net NPA % rows
+// (stored as filing lines). Latest quarter, and the same quarter a year before.
+function npaSignal(data) {
+  const lines = (data?.customFields || []).filter(f => f.line && f.table === 'quarterly')
+  const gross = lines.find(f => f.normalizedLabel === 'grossnpa')
+  const net = lines.find(f => f.normalizedLabel === 'netnpa')
+  if (!gross && !net) return null
+  const rows = (data?.quarterlyHistory || [])
+    .filter(r => (gross && r[gross.key]?.value != null) || (net && r[net.key]?.value != null))
+    .sort((a, b) => (a.fiscalYearFull - b.fiscalYearFull) || (a.quarterIndex - b.quarterIndex))
+  if (!rows.length) return null
+  const last = rows[rows.length - 1], yearAgo = rows.length >= 5 ? rows[rows.length - 5] : null
+  const v = (row, f) => (row && f ? row[f.key]?.value ?? null : null)
+  return { asOf: last.year, gross: v(last, gross), net: v(last, net), grossYearAgo: v(yearAgo, gross), netYearAgo: v(yearAgo, net) }
+}
+
+// Bands for Indian lenders. Net NPA ≤1% is clean books; above 3% provisioning
+// starts eating into capital; above 6% is a stressed book.
+const NPA = { netStrong: 1, netWeak: 3, netCritical: 6, grossStrong: 3, grossWeak: 6, trendPts: 0.2 }
+
 function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSignal, bothPresent, config,
-                          sectorType = null, costOfCapital = null }) {
+                          sectorType = null, costOfCapital = null, npa = null }) {
   const ev = []
   let good = 0, bad = 0, critical = 0
   const isFinancialSector = ['bank', 'nbfc', 'insurance'].includes(sectorType)
@@ -340,8 +360,9 @@ function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSi
     ev.push({ ok: strong ? true : weak ? false : null, text: `ROE median ${roe.median}%${roe.hitRate != null ? `, ${roe.hitRate}% of yrs ≥ ${round(weakFloor, 1)}%` : ''}` })
     strong ? good++ : (weak ? bad++ : null)
   }
-  // FCF conversion
-  if (fcfConv != null) {
+  // FCF conversion — skipped for financials too: a lender's loan book grows out
+  // of operating cash flow, so low or negative FCF is how it earns, not a flaw.
+  if (fcfConv != null && !isFinancialSector) {
     const strong = fcfConv >= config.fcfConv.high
     const weak = fcfConv < config.fcfConv.ok
     ev.push({ ok: strong ? true : weak ? false : null, text: `FCF conversion ${round(fcfConv, 0)}%` })
@@ -366,6 +387,25 @@ function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSi
     ev.push({ ok: strong ? true : weak ? false : null, text: `${de != null ? `D/E ${round(de, 2)}` : ''}${de != null && icr != null ? ' · ' : ''}${icr != null ? `coverage ${round(icr, 1)}×` : de != null && de > config.de.high ? 'coverage unknown' : ''}` })
     strong ? good++ : null
     if (weak) { bad++; critical++ }
+  }
+  // Asset quality — what a lender's leverage check is replaced by.
+  if (isFinancialSector && npa && (npa.net != null || npa.gross != null)) {
+    const level = npa.net ?? npa.gross
+    const strongAt = npa.net != null ? NPA.netStrong : NPA.grossStrong
+    const weakAt = npa.net != null ? NPA.netWeak : NPA.grossWeak
+    const prev = npa.net != null ? npa.netYearAgo : npa.grossYearAgo
+    const move = prev != null ? level - prev : null
+    const rising = move != null && move >= NPA.trendPts
+    const falling = move != null && move <= -NPA.trendPts
+    const strong = level <= strongAt && !rising
+    const weak = level > weakAt || (rising && level > strongAt)
+    const parts = [npa.gross != null && `gross NPA ${round(npa.gross, 2)}%`, npa.net != null && `net ${round(npa.net, 2)}%`].filter(Boolean)
+    const trend = move == null ? '' : falling ? `, down ${round(-move, 2)} pts in a year` : rising ? `, up ${round(move, 2)} pts in a year` : ', steady over the year'
+    ev.push({ ok: strong ? true : weak ? false : null, text: `Asset quality: ${parts.join(' · ')}${trend} (${npa.asOf})` })
+    strong ? good++ : (weak ? bad++ : null)
+    if (npa.net != null && npa.net > NPA.netCritical) critical++
+  } else if (isFinancialSector) {
+    ev.push({ ok: null, text: 'Asset quality (NPA) not available — paste Screener quarterly results to bring it in' })
   }
   // Incremental ROCE
   if (incRoce.quality) {

@@ -409,6 +409,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus, pending
       onDropAssignment={payload => handleDropAssignment(payload, f.key, f.label)}
       dragLine={f.key} onDropLine={onLineDrop(f.section ?? null)} dropSection={f.section ?? null}
       onTouchDropLine={moveLine}
+      onRemove={() => { if (window.confirm(`Remove "${f.label}" and its values? A later import of the same filing brings it back.`)) removeCustomField(f.key) }}
     />
   )
   const renderChecks = section => {
