@@ -630,10 +630,11 @@ export function itemsFromLines(lineItems) {
   return flat
 }
 
-export function tagLineItems(lineItems, scale = 1) {
+export function tagLineItems(lineItems, scale = 1, origin = {}) {
+  const o = origin?.src ? { src: origin.src, ...(origin.vintage ? { vintage: origin.vintage } : {}) } : {}
   return (lineItems || []).map(({ values, ...def }) => ({
     ...def,
     values: Object.fromEntries(Object.entries(values || {}).map(([y, v]) =>
-      [y, { value: def.unscaled ? v : v * scale, status: 'pasted', formula: null }])),
+      [y, { value: def.unscaled ? v : v * scale, status: 'pasted', formula: null, ...o }])),
   }))
 }

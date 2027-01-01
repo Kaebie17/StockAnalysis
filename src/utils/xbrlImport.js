@@ -226,5 +226,8 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
   // Related-party transactions (results / integrated filings list them one by one).
   const rpt = readRpt(xml)
   if (rpt) out.push({ id: 'xbrl-rpt', kind: 'rpt', sheet: 'XBRL', title: `Related-party transactions${rpt.asOf ? ` · ${rpt.asOf}` : ''}`, rpt })
-  return { source: 'xbrl', company, basis, fileName, tables: out, ignored: 0, note }
+  // The latest period the filing reports — a later filing's comparatives
+  // carry restatements, so the later vintage wins (pasteParser figureWins).
+  const vintage = Object.values(ctx).map(c => c.date).sort().pop() || null
+  return { source: 'xbrl', company, basis, fileName, tables: out, ignored: 0, note, vintage }
 }

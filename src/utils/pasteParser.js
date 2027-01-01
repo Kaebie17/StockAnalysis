@@ -598,6 +598,10 @@ const STRUCTURAL_FIELDS = new Set(['year', 'period', 'fiscalYear', 'quarterIndex
 
 export function tagPastedRows(rows, tableType, opts = {}) {
   const scale = opts.scale ?? 1
+  // Where the figure came from (see figureWins): 'filing' (an exchange XBRL
+  // filing, with `vintage` = the latest period it reports), 'screener', or
+  // 'manual'. Untagged pasted figures count as Screener.
+  const origin = opts.src ? { src: opts.src, ...(opts.vintage ? { vintage: opts.vintage } : {}) } : {}
   return rows.map(row => {
     const tagged = {}
     for (const [key, value] of Object.entries(row)) {
@@ -612,7 +616,7 @@ export function tagPastedRows(rows, tableType, opts = {}) {
       // inline (normalize.js); this is the same rule applied to a paste.
       if (scaled != null && METRICS[key]?.alwaysPositive) scaled = Math.abs(scaled)
       tagged[key] = scaled != null
-        ? { value: scaled, status: 'pasted', formula: null }
+        ? { value: scaled, status: 'pasted', formula: null, ...origin }
         : { value: null, status: 'unavailable', formula: null }
     }
     return tagged
@@ -690,3 +694,24 @@ export function parseRestatementRows(text) {
  */
 export const REPORTED_STATUSES = new Set(['pasted', 'document', 'fromLines'])
 export const isReportedCell = cell => cell?.value != null && REPORTED_STATUSES.has(cell.status)
+
+/**
+ * Which figure a merge keeps. Sources rank: your own hand edits, then
+ * exchange filings (the company's own figures, filed with the regulator
+ * first), then Screener (which takes its figures from those filings), then
+ * anything the app fetched or worked out itself. Between two filings the
+ * later filing wins for any period both report — a restated year arrives as
+ * the comparative in the next filing.
+ */
+export function sourceRank(cell) {
+  if (!isReportedCell(cell)) return 0
+  if (cell.src === 'manual') return 3
+  if (cell.src === 'filing') return 2
+  return 1
+}
+export function figureWins(incoming, existing) {
+  if (existing?.value == null) return true
+  const ri = sourceRank({ ...incoming, status: incoming?.status || 'pasted' }), re = sourceRank(existing)
+  if (ri !== re) return ri > re
+  return ri === 2 && (incoming.vintage || '') > (existing.vintage || '')
+}

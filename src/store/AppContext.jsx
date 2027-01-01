@@ -1,6 +1,6 @@
 
 
-import { isReportedCell } from '../utils/pasteParser.js'
+import { isReportedCell, figureWins, sourceRank } from '../utils/pasteParser.js'
 import React, { createContext, useContext, useReducer, useCallback, useEffect, useRef } from 'react'
 import { fetchTicker } from '../api/orchestrator.js'
 import { normalize, applyDocFacts, migrateStoredData, migrateNormalizedTable } from '../engine/normalize.js'
@@ -198,8 +198,10 @@ export function reducer(s, a) {
           // not for shielding a Yahoo fallback from being replaced by the
           // real thing. Replace (`a.overwrite`) additionally overwrites a
           // prior paste too, for a genuine restatement/correction.
-          const existingIsPasted = isReportedCell(merged[row.year][field])
-          if (tagged?.value != null && (a.overwrite || !existingIsPasted)) {
+          // Gap fill keeps the better-sourced figure (pasteParser figureWins:
+          // hand edit > exchange filing, later filing first > Screener > the
+          // app's own fetched or calculated figures). Replace takes this one.
+          if (tagged?.value != null && (a.overwrite || figureWins(tagged, merged[row.year][field]))) {
             merged[row.year][field] = tagged
           }
           if (tagged?.value != null) delete merged[row.year].synthetic
@@ -208,15 +210,14 @@ export function reducer(s, a) {
       // Filing lines that aren't a central item (src/engine/sections.js) — kept as
       // their own rows under a section. Gap fill / Replace apply to them the same way.
       let customFields = s.data.customFields || []
-      // One source per item per year: whoever supplies a year's item supplies
-      // its breakdown. Gap fill — a year that already has the item (a pasted
-      // figure, or lines of its own under it) keeps that breakdown, and this
-      // import's lines under that item are left out for that year (otherwise
-      // Screener's "Employee Cost" and a filing's "Employee benefit expense"
-      // both sit under Expenses and count it twice). Replace — this import's
-      // lines become the year's breakdown: other lines under that item are
+      // One source per item per year: a year's breakdown comes from one source
+      // (otherwise Screener's "Employee Cost" and a filing's "Employee benefit
+      // expense" both sit under Expenses and count it twice). The better-
+      // sourced one keeps it (figureWins): if this import wins — or Replace —
+      // its lines become the year's breakdown, other lines under that item are
       // cleared for the year, and an item figure this import didn't set is
-      // cleared too, so it's rebuilt from the new lines.
+      // cleared so it's rebuilt from the new lines; otherwise the existing
+      // breakdown stays and this import's lines for that item and year are left out.
       const SKIP_SECTIONS = new Set([null, undefined, '__other'])
       const importKeys = new Set((a.lines || []).map(l => l.key))
       const importBySection = {}                  // section → Set(year) this import has lines for
@@ -226,16 +227,24 @@ export function reducer(s, a) {
       }
       const priorLines = (customFields || []).filter(f => f.line && f.table === a.tableType && !importKeys.has(f.key) && !SKIP_SECTIONS.has(f.section))
       const setByImport = (y, field) => a.taggedRows.some(r => r.year === y && r[field]?.value != null)
-      const yearHasItem = (y, section) => isReportedCell(merged[y]?.[section]) && !setByImport(y, section)
-        || priorLines.some(f => f.section === section && merged[y]?.[f.key]?.value != null)
-      const keepOld = {}                          // section → Set(year) whose existing breakdown stays (Gap fill)
+      // The best-sourced figure already standing for a year's item: its own
+      // figure (unless this import just set it) or any line under it.
+      const existingBest = (y, section) => {
+        const cells = [!setByImport(y, section) && isReportedCell(merged[y]?.[section]) ? merged[y][section] : null,
+          ...priorLines.filter(f => f.section === section).map(f => merged[y]?.[f.key])].filter(c => c?.value != null)
+        return cells.sort((c1, c2) => sourceRank(c2) - sourceRank(c1) || String(c2.vintage || '').localeCompare(String(c1.vintage || '')))[0] || null
+      }
+      const incomingCell = (y, section) => (a.lines || []).find(l => l.section === section && l.values?.[y]?.value != null)?.values[y]
+      const keepOld = {}                          // section → Set(year) whose existing breakdown stays
       for (const [section, years] of Object.entries(importBySection)) {
         for (const y of years) {
           if (!merged[y]) continue
-          if (a.overwrite) {
+          const best = existingBest(y, section)
+          if (!best) continue
+          if (a.overwrite || figureWins(incomingCell(y, section), best)) {
             for (const f of priorLines) if (f.section === section) delete merged[y][f.key]
             if (!setByImport(y, section) && merged[y][section]) delete merged[y][section]
-          } else if (yearHasItem(y, section)) (keepOld[section] ||= new Set()).add(y)
+          } else (keepOld[section] ||= new Set()).add(y)
         }
       }
       for (const ln of (a.lines || [])) {
@@ -251,8 +260,7 @@ export function reducer(s, a) {
         for (const [year, tagged] of Object.entries(values || {})) {
           if (keepOld[ln.section]?.has(year)) continue
           if (!merged[year]) merged[year] = { year }
-          const existingIsPasted = isReportedCell(merged[year][ln.key])
-          if (tagged?.value != null && (a.overwrite || !existingIsPasted)) merged[year][ln.key] = tagged
+          if (tagged?.value != null && (a.overwrite || figureWins(tagged, merged[year][ln.key]))) merged[year][ln.key] = tagged
         }
       }
       const newHistory = Object.values(merged).sort((x, y) => x.year.localeCompare(y.year))
@@ -479,7 +487,7 @@ export function reducer(s, a) {
           // they see on a cash-flow statement (which shows it negative,
           // an outflow) would otherwise silently store the wrong sign.
           const value = METRICS[e.field]?.alwaysPositive ? Math.abs(e.value) : e.value
-          byYear[y] = { ...byYear[y], [key]: { value, status: 'pasted', formula: null } }
+          byYear[y] = { ...byYear[y], [key]: { value, status: 'pasted', formula: null, src: 'manual' } }
         }
       }
       const newHistory = Object.values(byYear).sort((x, y) => x.year.localeCompare(y.year))

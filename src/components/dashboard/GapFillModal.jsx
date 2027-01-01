@@ -101,8 +101,8 @@ export default function GapFillModal({ open, onClose, ratioResult, ticker, onApp
       `Replace mode will overwrite every matching field in this table with this paste's values — including anything manually corrected earlier. This can't be undone. Continue?`
     )) return
     const scale = pasteScale(currency, ticker)
-    const tagged = tagPastedRows(preview.rows, currentTable, { scale })
-    onApply(currentTable, tagged, { overwrite, lines: tagLineItems(preview.lineItems, scale) })
+    const tagged = tagPastedRows(preview.rows, currentTable, { scale, src: 'screener' })
+    onApply(currentTable, tagged, { overwrite, lines: tagLineItems(preview.lineItems, scale, { src: 'screener' }) })
     setCompleted(prev => ({ ...prev, [currentTable]: true }))
     advance()
   }

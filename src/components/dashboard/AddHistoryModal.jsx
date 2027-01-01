@@ -236,7 +236,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
       if (tableType === 'holdings') continue
       if (result.matchedCount > 0 || result.lineItems?.length) {
         const scale = pasteScale(currency, ticker)
-        onApplyAll(tableType, tagPastedRows(result.rows, tableType, { scale }), { overwrite, lines: tagLineItems(result.lineItems, scale) })
+        onApplyAll(tableType, tagPastedRows(result.rows, tableType, { scale, src: 'screener' }), { overwrite, lines: tagLineItems(result.lineItems, scale, { src: 'screener' }) })
       }
     }
     // Shareholding → store (promoter holding, Block-5 gate input)

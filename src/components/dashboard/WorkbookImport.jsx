@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { tagPastedRows, SKIP_SCALE } from '../../utils/pasteParser.js'
 import { readTable, tagLineItems, itemsFromLines, sectionLabel, OTHER } from '../../engine/sections.js'
-import { isReportedCell } from '../../utils/pasteParser.js'
+import { isReportedCell, figureWins, sourceRank } from '../../utils/pasteParser.js'
 import { tableToText, UNITS, TYPES } from '../../utils/workbookImport.js'
 import { METRICS } from '../../engine/metrics.js'
 
@@ -59,14 +59,16 @@ export default function WorkbookImport({
   const dupes = Object.entries(included.reduce((acc, t) => ({ ...acc, [settings[t.id].type]: (acc[settings[t.id].type] || 0) + 1 }), {}))
     .filter(([, n]) => n > 1).map(([type]) => TYPES[type])
 
+  // Where these figures come from, for the merge's source order (figureWins).
+  const origin = workbook.source === 'xbrl' ? { src: 'filing', vintage: workbook.vintage || null } : { src: 'screener' }
   const apply = () => {
     if (mode === 'replace' && !window.confirm(
       'Replace mode will overwrite every matching field with this workbook\'s values — including anything corrected by hand. This can\'t be undone. Continue?'
     )) return
     onApply(included.map(t => ({
       type: settings[t.id].type,
-      rows: tagPastedRows(parsed[t.id].rows, settings[t.id].type, { scale: parsed[t.id].scale }),
-      lines: tagLineItems(parsed[t.id].lineItems, parsed[t.id].scale),
+      rows: tagPastedRows(parsed[t.id].rows, settings[t.id].type, { scale: parsed[t.id].scale, ...origin }),
+      lines: tagLineItems(parsed[t.id].lineItems, parsed[t.id].scale, origin),
     })), mode === 'replace', extras)
   }
 
@@ -133,7 +135,7 @@ export default function WorkbookImport({
                   {t.sheet}{t.title ? ` · ${t.title}` : ''}{t.basis ? ` · ${t.basis}` : ''}
                 </span>
                 <span className="text-slate-400 shrink-0">
-                  {on ? `${TYPES[s.type]} · ${planSummary(planTable(s.type, r, mode, existingRow, existingLines))}` : "not imported"}
+                  {on ? `${TYPES[s.type]} · ${planSummary(planTable(s.type, r, mode, existingRow, existingLines, origin))}` : "not imported"}
                 </span>
               </button>
             )
@@ -156,7 +158,7 @@ export default function WorkbookImport({
           <p className="text-[11px] text-slate-500">
             {mode === 'replace'
               ? 'Replace overwrites matching fields with this workbook\'s values, including anything corrected by hand, and its lines become each year\'s breakdown.'
-              : 'Gap fill only adds values where nothing exists yet, or where the existing value was calculated or fetched rather than pasted or imported. A year that already has an item\'s breakdown keeps it; this file\'s lines for that item and year are left out, so nothing is counted twice.'}
+              : 'Gap fill keeps the better source for every figure and every year\'s breakdown: your own edits, then exchange filings (a later filing first — it carries restatements), then Screener, then the app\'s own fetched or calculated figures. It also fills anything missing.'}
           </p>
         </div>
         {nav}
@@ -249,7 +251,7 @@ export default function WorkbookImport({
       {s.type === 'skip' ? (
         <p className="text-xs text-slate-500">Not imported. {t.rows ? `${t.rows.length} rows in this table.` : ''}</p>
       ) : r ? (
-        <PlanView plan={planTable(s.type, r, mode, existingRow, existingLines)} display={display} mode={mode} />
+        <PlanView plan={planTable(s.type, r, mode, existingRow, existingLines, origin)} display={display} mode={mode} />
       ) : null}
       {nav}
     </div>
@@ -356,8 +358,15 @@ function RptPreview({ r }) {
 // existing breakdown; Replace takes the file's. Only changes are listed.
 const near = (a, b, f) => Math.abs(a - b) <= Math.max(Math.abs(a) * 0.005, SKIP_SCALE.has(f) ? 0.01 : 5e6)
 
-export function planTable(type, r, mode, existingRow, existingLines) {
+export function planTable(type, r, mode, existingRow, existingLines, origin = {}) {
   const replace = mode === 'replace'
+  const inc = { status: 'pasted', ...origin }
+  const wins = cell => replace || figureWins(inc, cell)
+  // The best-sourced figure standing for a year's item (its figure, unless
+  // this file sets it, or a line under it) — same as the merge.
+  const bestFor = (ex, section, setHere) => [!setHere && isReportedCell(ex[section]) ? ex[section] : null,
+    ...prior.filter(p => p.section === section).map(p => ex[p.key])].filter(c => c?.value != null)
+    .sort((c1, c2) => sourceRank(c2) - sourceRank(c1) || String(c2.vintage || '').localeCompare(String(c1.vintage || '')))[0] || null
   const plan = { changes: [], same: 0, kept: [], aside: 0, unused: [], lineCount: 0 }
   const scaleOf = f => (SKIP_SCALE.has(f) ? 1 : r.scale)
   const importKeys = new Set((r.lineItems || []).map(l => l.key))
@@ -368,7 +377,7 @@ export function planTable(type, r, mode, existingRow, existingLines) {
     if (ex == null && abs === 0) plan.same++                      // a filed zero where the app has nothing: no news
     else if (ex == null) plan.changes.push({ label, year, to: abs, from: null, f })
     else if (near(ex, abs, f)) plan.same++
-    else if (replace || !isReportedCell(cell)) plan.changes.push({ label, year, to: abs, from: ex, f })
+    else if (wins(cell)) plan.changes.push({ label, year, to: abs, from: ex, f })
     else plan.kept.push({ label, year, to: abs, from: ex, f })
   }
   for (const row of r.rows || []) {
@@ -380,7 +389,8 @@ export function planTable(type, r, mode, existingRow, existingLines) {
     // Items the file builds from its lines (a lender's Expenses)
     for (const [k, ys] of Object.entries(built)) {
       if (row[k] != null || ys[row.year] == null) continue
-      const coveredHere = !replace && (isReportedCell(ex[k]) || prior.some(p => p.section === k && ex[p.key]?.value != null))
+      const best = bestFor(ex, k, false)
+      const coveredHere = best != null && !wins(best)
       if (coveredHere) { ex[k]?.value != null && near(ex[k].value, ys[row.year] * r.scale, k) ? plan.same++ : plan.kept.push({ label: `${METRICS[k]?.label || k} (from its lines)`, year: row.year, to: ys[row.year] * r.scale, from: ex[k]?.value ?? null, f: k }) }
       else judge(`${METRICS[k]?.label || k} (from its lines)`, row.year, ys[row.year] * r.scale, ex[k]?.status === 'fromLines' || !isReportedCell(ex[k]) ? { ...ex[k], status: 'calculated' } : ex[k], k)
     }
@@ -391,8 +401,8 @@ export function planTable(type, r, mode, existingRow, existingLines) {
     for (const [year, v] of Object.entries(l.values || {})) {
       if (v == null) continue
       const ex = existingRow?.(type, year) || {}
-      const covered = !replace && ((isReportedCell(ex[l.section]) && !(r.rows || []).some(x => x.year === year && x[l.section] != null))
-        || prior.some(p => p.section === l.section && ex[p.key]?.value != null))
+      const best = bestFor(ex, l.section, (r.rows || []).some(x => x.year === year && x[l.section] != null))
+      const covered = best != null && !wins(best)
       if (covered) { plan.aside++; continue }
       judge(`${l.label} (under ${sectionLabel(l.section)})`, year, l.unscaled ? v : v * r.scale, ex[l.key], l.unscaled ? 'eps' : l.key)
     }
@@ -409,8 +419,8 @@ function PlanView({ plan, display, mode }) {
   const fmt = (v, f) => (v == null ? '—' : (SKIP_SCALE.has(f) ? v : v / display.value).toLocaleString('en-IN', { maximumFractionDigits: 2 }))
   const counts = [
     plan.same > 0 && ['same', `${plan.same} already in the app and matching`],
-    plan.kept.length > 0 && ['kept', `${plan.kept.length} differ — the app's figure is kept (Gap fill)`],
-    plan.aside > 0 && ['aside', `${plan.aside} line figures left out — the app already has that year's breakdown`],
+    plan.kept.length > 0 && ['kept', `${plan.kept.length} differ — the app's figure is from a higher or later source and is kept`],
+    plan.aside > 0 && ['aside', `${plan.aside} line figures left out — that year's breakdown is from a higher or later source`],
     plan.unused.length > 0 && ['unused', `${plan.unused.length} lines stored, not used in calculations`],
   ].filter(Boolean)
   return (
