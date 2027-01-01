@@ -106,7 +106,8 @@ export default function PeerSelectModal({ open, onClose, ticker, name, meta, sec
         loadedAnyRef.current = true
         setStatus(prev => ({ ...prev, [symbol]: 'available' }))
       } else {
-        setStatus(prev => { const next = { ...prev }; delete next[symbol]; return next })
+        // Unticked, and said so — not silently dropped.
+        setStatus(prev => ({ ...prev, [symbol]: 'failed' }))
         onToggleConfirm?.(symbol)
       }
       setQueue(q => q.slice(1))
@@ -494,6 +495,7 @@ function StatusBadge({ status, queued, unresolved }) {
   if (unresolved) return <span className="text-[10px] text-slate-600 shrink-0">no ticker yet</span>
   if (status === 'available') return <span className="text-[10px] text-bull shrink-0">✓ available</span>
   if (status === 'loading')   return <span className="text-[10px] text-slate-500 shrink-0">loading…</span>
+  if (status === 'failed')    return <span className="text-[10px] text-bear shrink-0">couldn't load — unticked</span>
   if (queued)                 return <span className="text-[10px] text-slate-600 shrink-0">queued…</span>
   return <span className="text-[10px] text-slate-600 shrink-0">not loaded</span>
 }
