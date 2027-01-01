@@ -173,6 +173,7 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
   const itemNames = new Set(ITEMS.map(([l]) => norm(l)))
   for (const [tag, byType] of facts) {
     if (itemTags.has(tag) && !PARTS[tag]) continue
+    if (/RelatedPartyTransaction/.test(tag)) continue                // the Related party tab's, not a statement figure
     // A note tag named like an item ("ExceptionalItems") must not overwrite it.
     let name = PARTS[tag] || humanize(tag)
     if (itemNames.has(norm(name))) name += ' (as filed)'
