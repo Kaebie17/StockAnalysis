@@ -1,3 +1,4 @@
+import { adjustmentLabel } from '../../engine/valuationAdjust.js'
 import React, { useState, useRef } from 'react'
 import { useApp } from '../../store/AppContext.jsx'
 import { fmtPct, fmtPctPlain } from '../../utils/format.js'
@@ -208,6 +209,7 @@ export default function ValuationPanel({ open, onClose }) {
           </span>
         </div>
       )}
+      {intrinsicValue && <IntrinsicAdjusted state={state} cur={cur} base={intrinsicValue.value} />}
 
       {/* Secondary heuristic checks — Graham and PEG are simple formulas with
           no required-return/CAPM rigor behind them (a fixed sanity ceiling;
@@ -1176,8 +1178,47 @@ function arTextOf(arData) {
  * a score, so it can be inspected and overridden; switching it recomputes
  * locally and triggers nothing else.
  */
+// "Moat & governance ₹X (+n%) · Wide moat → 10-yr advantage · +0.5% cost of equity (…)"
+function AdjustedLine({ cur, value, upside, base, detail, adj }) {
+  const diff = base > 0 ? Math.round(((value - base) / base) * 100) : null
+  return (
+    <div className="mt-1 pl-2 border-l-2 border-accent/40">
+      <div className="flex items-baseline justify-between gap-2 min-w-0">
+        <span className="text-[11px] text-slate-400 shrink-0">With moat &amp; governance</span>
+        <span className="font-mono text-slate-200 text-right">
+          {cur}{Math.round(value).toLocaleString('en-IN')}
+          {upside != null && (
+            <span className={`ml-1.5 text-[11px] ${upside >= 0 ? 'text-bull' : 'text-bear'}`}>{upside >= 0 ? '+' : ''}{upside}%</span>
+          )}
+          {diff != null && diff !== 0 && <span className="ml-1.5 text-[10px] text-slate-500">({diff > 0 ? '+' : ''}{diff}% vs original)</span>}
+        </span>
+      </div>
+      <div className="text-[10px] text-slate-600 mt-0.5">{adjustmentLabel(adj)}{detail ? ` · ${detail}` : ''}</div>
+      {!(adj.checked.pledge && adj.checked.relatedParty) && (
+        <div className="text-[10px] text-neutral mt-0.5">
+          Governance only partly checked — {[!adj.checked.pledge && 'no pledge data', !adj.checked.relatedParty && 'no related-party data'].filter(Boolean).join(', ')}.
+        </div>
+      )}
+    </div>
+  )
+}
+
+function IntrinsicAdjusted({ state, cur, base }) {
+  const { adjusted } = useEstimate(state)
+  if (!adjusted?.dcf) return null
+  const w = state.valuation?.assumptions?.wacc
+  return (
+    <div className="px-3 -mt-1">
+      <AdjustedLine cur={cur} value={adjusted.dcf.value} base={base}
+        upside={state.ratioResult?.price > 0 ? Math.round(((adjusted.dcf.value - state.ratioResult.price) / state.ratioResult.price) * 1000) / 10 : null}
+        detail={`WACC ${(w * 100).toFixed(1)}% → ${(adjusted.dcf.wacc * 100).toFixed(1)}%, growth fades to terminal over ${adjusted.dcf.fadeYears} years (was 5)`}
+        adj={adjusted.adj} />
+    </div>
+  )
+}
+
 function TwoEstimates({ state }) {
-  const { estimate, justified, form, setForm, sanity, riskFree, erp, refreshRate } = useEstimate(state)
+  const { estimate, justified, adjusted, form, setForm, sanity, riskFree, erp, refreshRate } = useEstimate(state)
   const cur = state.data?.currency === 'INR' ? '₹' : '$'
   const n = v => (v == null ? '—' : Math.round(v).toLocaleString('en-IN'))
   const [showSteps, setShowSteps] = useState(false)
@@ -1212,6 +1253,13 @@ function TwoEstimates({ state }) {
             <span className="text-slate-700"> · rate as of {riskFree.asOf}</span>
           )}
         </div>
+        {/* The same valuation with Moat & Quality applied — beside the original, not instead of it. */}
+        {adjusted?.justified?.ok && (
+          <AdjustedLine cur={cur} value={adjusted.justified.target.base} upside={adjusted.justified.upside?.base}
+            base={justified?.ok ? justified.target.base : null}
+            detail={`${adjusted.justified.multipleLabel} ${adjusted.justified.multiples.base}× · ${adjusted.justified.requiredReturnLabel}`}
+            adj={adjusted.adj} />
+        )}
         {(riskFree?.stale || riskFree?.rate == null || erp?.stale || erp?.erp == null) && (
           <div className="text-[10px] text-neutral mt-0.5">
             {riskFree?.note} {erp?.note}

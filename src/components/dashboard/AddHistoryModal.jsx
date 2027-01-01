@@ -151,7 +151,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
     } else if (t.shp) {
       const r = t.shp
       const patch = {}
-      if (r.pledgePct != null && r.asOf) patch.arData = addPledgeRow(arData, { asOf: r.asOf, pct: r.pledgePct, source: 'Shareholding pattern filing' })
+      if (r.pledgePct != null && r.asOf) patch.arData = addPledgeRow(arData, { asOf: r.asOf, pct: r.pledgePct, encumberedPct: r.encumberedPct, source: 'Shareholding pattern filing' })
       // The filing's holdings fill their quarter where Screener's table lacks it.
       const prev = appState.holdingsData || { promoterSeries: [], fiiSeries: [], diiSeries: [] }
       const fill = (series = [], pct) => (pct == null || !r.asOf || series.some(p => p.q === r.asOf) ? series

@@ -118,9 +118,9 @@ function freshest(existing, cand) {
 // Replace the row with the same as-of period, else append; keep sorted oldest→newest.
 // A pledge reading from a shareholding filing (or Screener's table). Not a
 // document read: lastDoc is left alone.
-export function addPledgeRow(existing, { asOf, pct, source }) {
+export function addPledgeRow(existing, { asOf, pct, encumberedPct = null, source }) {
   const out = { ...emptyArData(), ...(existing || {}) }
-  out.pledgeTrend = upsertRow(out.pledgeTrend, { asOf, pct, source })
+  out.pledgeTrend = upsertRow(out.pledgeTrend, { asOf, pct, encumberedPct, source })
   return out
 }
 
@@ -131,10 +131,12 @@ export function addRptRow(existing, r, source = 'Results filing') {
   out.rptTrend = upsertRow(out.rptTrend, {
     asOf: r.asOf, present: true, source,
     pctOfRevenue: r.tradePct, tradePct: r.tradePct, outflowPct: r.outflowPct, royaltyPct: r.royaltyPct,
+    purchasePct: r.purchasePct, salePct: r.salePct, cheapLoans: r.cheapLoans || [], fundingSharePct: r.fundingSharePct,
     fundingClosing: Math.round(r.totals.funding.closing), treasuryClosing: Math.round(r.totals.treasury.closing),
     // Each transaction, for the data table (₹ Cr).
     items: (r.rows || []).map(x => ({
-      counterparty: x.counterparty || null, what: x.details || x.type || null, category: x.category,
+      counterparty: x.counterparty || null, what: x.details || x.type || null, category: x.category, side: x.side || null,
+      ratePct: x.ratePct ?? null,
       amount: x.amount != null ? Math.round(x.amount * 100) / 100 : null,
       closing: x.closing != null ? Math.round(x.closing * 100) / 100 : null,
     })),

@@ -12,6 +12,9 @@ import { getAiKey } from '../utils/aiKey.js'
 import { peerBandFrom, detectRerating } from '../engine/rerating.js'
 import { forwardPeBand, pbBand, evMultipleBand } from '../engine/estimate.js'
 import { financialsFromRatioResult } from '../engine/peerCompatibility.js'
+import { assessMoatQuality } from '../engine/moatQuality.js'
+import { moatGovernanceAdjustment } from '../engine/valuationAdjust.js'
+import { adjustedIntrinsicValue } from '../engine/valuation.js'
 
 // Strips rerating.js's own summary wrapper ("The market has repriced this
 // to about X×, below/above its usual Y–Z× range — following <cause>.") back
@@ -224,8 +227,8 @@ export function useEstimate(state, opts = {}) {
 
   // ESTIMATE 1 — what the fundamentals justify. Independent of price history,
   // so it stands where the market-based one can't.
-  const justified = state?.ratioResult ? buildJustifiedEstimate(state.ratioResult, {
-    sectorType: state.sectorType,
+  const justifiedOpts = {
+    sectorType: state?.sectorType,
     form,
     // riskFreeShared, not riskFree — the per-hook state was replaced by shared
     // module state and this reference was left behind, so Estimate 1 received
@@ -236,14 +239,31 @@ export function useEstimate(state, opts = {}) {
     // SET_LIVE_BETA), the same override slot DCF/Market Expectation already
     // read. Falls back to Yahoo's reported figure only when that regression
     // hasn't resolved or lacked enough overlapping history.
-    beta: state.assumptions?.beta ?? state.data?.meta?.beta ?? state.technicals?.beta ?? null,
-    betaMeta: state.computedBeta ?? null,
+    beta: state?.assumptions?.beta ?? state?.data?.meta?.beta ?? state?.technicals?.beta ?? null,
+    betaMeta: state?.computedBeta ?? null,
     incomeHistory: rawIncomeHistory,
     balanceHistory: rawBalanceHistory,
-    cashflowHistory: state.data?.cashflowHistory || [],
-    quarterlyHistory: state.data?.quarterlyHistory || [],
+    cashflowHistory: state?.data?.cashflowHistory || [],
+    quarterlyHistory: state?.data?.quarterlyHistory || [],
     basis,
+  }
+  const justified = state?.ratioResult ? buildJustifiedEstimate(state.ratioResult, justifiedOpts) : null
+
+  // The same two valuations with Moat & Quality applied (valuationAdjust.js) —
+  // shown beside the originals, never replacing them: the moat sets how long
+  // returns stay above the cost of equity, governance concerns add a premium
+  // to it. The market-based estimate is left as is: what the market pays
+  // already reflects its own view of both.
+  const mq = state?.ratioResult ? assessMoatQuality(state.data, state.ratioResult, {
+    holdings: state.holdingsData || null, arData: state.arData || null, sectorType: state.sectorType || null,
+    costOfCapital: state.valuation?.assumptions?.wacc != null ? state.valuation.assumptions.wacc * 100 : null,
   }) : null
+  const adj = moatGovernanceAdjustment(mq)
+  const adjusted = adj ? {
+    adj,
+    justified: buildJustifiedEstimate(state.ratioResult, { ...justifiedOpts, kePremium: adj.kePremium, advantageYears: adj.advantageYears }),
+    dcf: adjustedIntrinsicValue(state.data, state.ratioResult, state.valuation, state.assumptions || {}, adj),
+  } : null
 
   // ESTIMATE 2 — what the market has been paying.
   const estimate = state?.ratioResult ? buildEstimate(state.ratioResult, {
@@ -475,7 +495,7 @@ export function useEstimate(state, opts = {}) {
   return {
     estimate, overrides, revisions, peers, peerBand, rerating,
     guidanceAssessment, quarterlySuggestion, score, stored, relative, sanity,
-    justified, form, setForm,
+    justified, adjusted, form, setForm,
     riskFree: riskFreeShared, refreshRate, erp: erpShared,
     handledKeys, deferredLevers,
     commit, freeze, reload,

@@ -58,10 +58,17 @@ export function readRpt(xml) {
     if (field[tag] && c.kind === 'during') row[field[tag]] = unescape(raw).replace(/\s+/g, ' ')
     else if (tag === 'AmountOfRelatedPartyTransactionDuringTheReportingPeriod') row.amount = Number(raw) / 1e7
     else if (tag === 'AmountOfRelatedPartyTransaction') row[c.kind === 'opening' ? 'opening' : 'closing'] = Number(raw) / 1e7
+    // Rate on a loan, deposit or advance given — filed as a fraction (0.45 = 45%).
+    else if (tag === 'InterestRateOfLoansOrInterCorporateDepositsOrAdvancesOrInvestments' && raw.trim() !== '') {
+      const v = Number(raw); if (isFinite(v)) row.ratePct = v <= 1 ? v * 100 : v
+    }
   }
   const list = Object.values(rows).filter(r => r.counterparty || r.type)
   if (!list.length) return null
-  for (const r of list) r.category = rptCategory(r)
+  for (const r of list) {
+    r.category = rptCategory(r)
+    if (r.category === 'trade') r.side = /sale/i.test(`${r.type} ${r.details || ''}`) ? 'sale' : 'purchase'
+  }
 
   // The filing's own period, revenue and net worth.
   const one = (tag, ctxId) => {
@@ -72,6 +79,10 @@ export function readRpt(xml) {
   const end = toIsoDate(text.match(/<[\w-]+:DateOfEndOfReportingPeriod\b[^>]*contextRef="OneD"[^>]*>([^<]+)</)?.[1]) || contextDate(text, 'OneD')
   const revenue = one('RevenueFromOperations', 'OneD')
   const netWorth = one('Equity', 'OneI') ?? one('EquityAttributableToOwnersOfParent', 'OneI')
+  // All borrowed money on the filing's balance sheet, for the group's share of it.
+  const debtParts = ['Borrowings', 'DebtSecurities', 'SubordinatedLiabilities', 'Deposits', 'BorrowingsNoncurrent', 'BorrowingsCurrent']
+    .map(t => one(t, 'OneI')).filter(v => v != null)
+  const totalDebt = debtParts.length ? debtParts.reduce((s, v) => s + v, 0) : null
 
   const sum = (cat, key) => list.filter(r => r.category === cat).reduce((s, r) => s + (r[key] ?? 0), 0)
   const totals = {
@@ -79,12 +90,23 @@ export function readRpt(xml) {
     treasury: { closing: sum('treasury', 'closing') },
     outflow: { amount: sum('outflow', 'amount'), closing: sum('outflow', 'closing') },
     trade: { amount: sum('trade', 'amount') },
+    purchase: { amount: list.filter(r => r.side === 'purchase').reduce((s, r) => s + (r.amount ?? 0), 0) },
+    sale: { amount: list.filter(r => r.side === 'sale').reduce((s, r) => s + (r.amount ?? 0), 0) },
     royalty: { amount: sum('royalty', 'amount') },
   }
   const pct = (v, of) => (of > 0 ? Math.round((v / of) * 10000) / 100 : null)
   return {
     asOf: monthLabel(end), revenue, netWorth, rows: list, totals,
     tradePct: pct(totals.trade.amount, revenue),
+    purchasePct: pct(totals.purchase.amount, revenue),
+    salePct: pct(totals.sale.amount, revenue),
+    // Money out to the group at a rate below 6% — under what even the
+    // government pays to borrow — with a balance worth noticing (over 0.1% of
+    // net worth). A cheap loan to a promoter company is value handed over.
+    cheapLoans: list.filter(r => r.category === 'outflow' && r.ratePct != null && r.ratePct < 6
+      && netWorth > 0 && ((r.closing ?? r.amount ?? 0) / netWorth) > 0.001)
+      .map(r => ({ counterparty: r.counterparty, ratePct: r.ratePct, balance: r.closing ?? r.amount })),
+    fundingSharePct: pct(totals.funding.closing, totalDebt),
     royaltyPct: pct(totals.royalty.amount, revenue),
     // What the group owes at period end, or what was lent during it if no balance is given.
     outflowPct: pct(totals.outflow.closing || totals.outflow.amount, netWorth),

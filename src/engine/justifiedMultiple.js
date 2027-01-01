@@ -309,10 +309,20 @@ export function justifiedMultiples(ratioResult, opts = {}) {
 
   if (!rr || !sg) return { available: false, missing, forms: {} }
 
-  const { r } = rr
+  // opts.kePremium: extra required return for governance risk (decimal).
+  // opts.advantageYears: how long returns stay above the cost of equity (the
+  // moat's competitive-advantage period) — modelled as the two-stage fade
+  // over that many years whatever growth is.
+  const kePremium = opts.kePremium || 0
+  const r = rr.r + kePremium
   const { g, retention } = sg
   const forms = {}
-  const twoStage = g >= r
+  const advantageYears = opts.advantageYears != null ? Math.max(1, Math.round(opts.advantageYears)) : null
+  const stageYears = advantageYears ?? STAGE_1_YEARS
+  const twoStage = g >= r || advantageYears != null
+  const stageWhy = g >= r
+    ? `Sustainable growth capacity (ROE × retention) is ${round(g * 100, 1)}%, which exceeds the ${round(r * 100, 1)}% required return`
+    : `Returns stay above the ${round(r * 100, 1)}% cost of equity for the moat's ${stageYears}-year advantage period, then fade to it`
 
   // The two-stage fade's OWN starting point — a current estimate (mid-year
   // quarters, seasonality-extrapolated) when one exists, else the same
@@ -321,8 +331,12 @@ export function justifiedMultiples(ratioResult, opts = {}) {
   // does real work (reading quarterly data) that would be wasted otherwise.
   // g1/roeStartPct feed EVERY two-stage form below identically — one shared
   // starting point, not a per-form recomputation.
-  let g1 = g, roeStartPct = roe, roeStartSource = null
-  if (twoStage) {
+  // Only when growth outruns the required return does the fade start from a
+  // current estimate; a fade set by the moat alone starts from the same
+  // 3-year figures as the one-stage form, so the moat changes only how long
+  // the returns last, not where they start.
+  let g1 = g, roeStartPct = roe, roeStartSource = advantageYears != null ? '3-year annual median' : null
+  if (twoStage && g >= r) {
     const started = determineROEStart({ data: { reportedIncomeHistory: incomeHistory, quarterlyHistory }, basis: opts.basis, fallbackRoe: roe, latestBalRow })
     roeStartPct = started.roe
     roeStartSource = started.source
@@ -334,16 +348,16 @@ export function justifiedMultiples(ratioResult, opts = {}) {
   // valuation. Those are better served by P/B, so this returns nothing.
   if (payoutPct > 0) {
     const payout = payoutPct / 100
-    const pe = twoStage ? twoStageMultiple({ payout, g1, r, terminalG })
+    const pe = twoStage ? twoStageMultiple({ payout, g1, r, years: stageYears, terminalG })
                         : (payout * (1 + g)) / (r - g)
     if (pe > 0 && isFinite(pe)) {
       forms.pe = {
         multiple: round(pe, 1), basis: 'pe', tier: TIER.DERIVED,
         label: twoStage ? 'Justified P/E (two-stage)' : 'Justified P/E',
         steps: twoStage
-          ? [`Sustainable growth capacity (ROE × retention) is ${round(g * 100, 1)}%, which exceeds the ${round(r * 100, 1)}% required return`,
+          ? [stageWhy,
              `Starting growth for the model is ${round(g1 * 100, 1)}%, from ROE ${round(roeStartPct, 1)}% (${roeStartSource})`,
-             `Modelled explicitly for ${STAGE_1_YEARS} years, fading linearly to ${round(terminalG * 100, 1)}% growth and ${round(r * 100, 1)}% ROE`,
+             `Modelled explicitly for ${stageYears} years, fading linearly to ${round(terminalG * 100, 1)}% growth and ${round(r * 100, 1)}% ROE`,
              `Payout rises from ${round(payoutPct, 0)}% toward ${round((1 - terminalG / r) * 100, 0)}% as growth and ROE both fade`,
              `— a company that stops reinvesting, and whose returns normalize, pays out what it no longer needs`]
           : [`Payout ${round(payoutPct, 0)}% / (${round(r * 100, 1)}% required - ${round(g * 100, 1)}% growth)`],
@@ -359,16 +373,16 @@ export function justifiedMultiples(ratioResult, opts = {}) {
   if (roe != null) {
     const roeDec = roe / 100
     const pb = twoStage
-      ? twoStagePbMultiple({ roeStart: roeStartPct, g1, r, terminalG })
+      ? twoStagePbMultiple({ roeStart: roeStartPct, g1, r, years: stageYears, terminalG })
       : (r - g > 0 ? (roeDec - g) / (r - g) : null)
     if (pb > 0 && isFinite(pb)) {
       forms.pb = {
         multiple: round(pb, 2), basis: 'pb', tier: TIER.DERIVED,
         label: twoStage ? 'Justified P/B (two-stage)' : 'Justified P/B',
         steps: twoStage
-          ? [`Sustainable growth capacity (ROE × retention) is ${round(g * 100, 1)}%, which exceeds the ${round(r * 100, 1)}% required return`,
+          ? [stageWhy,
              `Starting point for the model is ROE ${round(roeStartPct, 1)}% (${roeStartSource}), implying ${round(g1 * 100, 1)}% growth`,
-             `Modelled explicitly for ${STAGE_1_YEARS} years, with BOTH growth and ROE fading linearly — growth to ${round(terminalG * 100, 1)}%, ROE to this company's own ${round(r * 100, 1)}% cost of equity`,
+             `Modelled explicitly for ${stageYears} years, with BOTH growth and ROE fading linearly — growth to ${round(terminalG * 100, 1)}%, ROE to this company's own ${round(r * 100, 1)}% cost of equity`,
              `Implied payout rises each year as both fade, same relationship as the Justified P/E basis`]
           : [`(ROE ${round(roe, 1)}% - growth ${round(g * 100, 1)}%) / (required ${round(r * 100, 1)}% - growth ${round(g * 100, 1)}%)`,
              roeDec > r ? 'Earning above its cost of equity, so worth more than book.'
@@ -427,7 +441,7 @@ export function justifiedMultiples(ratioResult, opts = {}) {
       ? measuredConversion
       : Math.max(0, Math.min(1, retention > 0 ? 1 - retention * 0.5 : 0.5))
     const evEbitda = twoStage
-      ? twoStageEvMultiple({ conversion, g1, r, terminalG })
+      ? twoStageEvMultiple({ conversion, g1, r, years: stageYears, terminalG })
       : (r - g > 0 ? conversion / (r - g) : null)
     if (evEbitda > 0 && isFinite(evEbitda)) {
       const conversionLabel =
@@ -443,9 +457,9 @@ export function justifiedMultiples(ratioResult, opts = {}) {
         tier: measuredConversion != null ? TIER.DERIVED : TIER.ASSUMED,
         label: twoStage ? 'Justified EV/EBITDA (two-stage)' : 'Justified EV/EBITDA',
         steps: twoStage
-          ? [`Sustainable growth capacity (ROE × retention) is ${round(g * 100, 1)}%, which exceeds the ${round(r * 100, 1)}% required return`,
+          ? [stageWhy,
              `Starting growth for the model is ${round(g1 * 100, 1)}%, from ROE ${round(roeStartPct, 1)}% (${roeStartSource})`,
-             `Modelled explicitly for ${STAGE_1_YEARS} years, fading linearly to ${round(terminalG * 100, 1)}%`,
+             `Modelled explicitly for ${stageYears} years, fading linearly to ${round(terminalG * 100, 1)}%`,
              `${round(conversion * 100, 0)}% of EBITDA reaching investors (${conversionLabel}), applied to EBITDA at each stage (held constant — no ROIC-based terminal conversion to fade it toward)`]
           : [`${round(conversion * 100, 0)}% of EBITDA reaching investors (${conversionLabel}) / (${round(r * 100, 1)}% required - ${round(g * 100, 1)}% growth)`,
              `EBITDA margin ${round((ebitda / revenue) * 100, 1)}%`],
@@ -459,7 +473,7 @@ export function justifiedMultiples(ratioResult, opts = {}) {
   if (netMargin > 0 && revenue > 0) {
     const conversion = netMargin / 100
     const evSales = twoStage
-      ? twoStageEvMultiple({ conversion, g1, r, terminalG })
+      ? twoStageEvMultiple({ conversion, g1, r, years: stageYears, terminalG })
       : (r - g > 0 ? conversion / (r - g) : null)
     if (evSales > 0 && isFinite(evSales)) {
       forms.evSales = {
@@ -470,9 +484,9 @@ export function justifiedMultiples(ratioResult, opts = {}) {
         tier: TIER.ASSUMED,
         label: twoStage ? 'Justified EV/Sales (two-stage)' : 'Justified EV/Sales',
         steps: twoStage
-          ? [`Sustainable growth capacity (ROE × retention) is ${round(g * 100, 1)}%, which exceeds the ${round(r * 100, 1)}% required return`,
+          ? [stageWhy,
              `Starting growth for the model is ${round(g1 * 100, 1)}%, from ROE ${round(roeStartPct, 1)}% (${roeStartSource})`,
-             `Modelled explicitly for ${STAGE_1_YEARS} years, fading linearly to ${round(terminalG * 100, 1)}%`,
+             `Modelled explicitly for ${stageYears} years, fading linearly to ${round(terminalG * 100, 1)}%`,
              `Net margin ${round(netMargin, 1)}%, applied to revenue at each stage`]
           : [`Net margin ${round(netMargin, 1)}% / (${round(r * 100, 1)}% - ${round(g * 100, 1)}%)`],
       }
@@ -482,7 +496,7 @@ export function justifiedMultiples(ratioResult, opts = {}) {
   return {
     available: Object.keys(forms).length > 0,
     forms, missing,
-    requiredReturn: rr,
+    requiredReturn: kePremium ? { ...rr, r, label: `${rr.label} + ${round(kePremium * 100, 1)}% governance premium` } : rr,
     growth: { g, gPct: round(g * 100, 1), retention, roe,
       roeSource: roeResolved.source,
       payoutPct,
@@ -492,7 +506,7 @@ export function justifiedMultiples(ratioResult, opts = {}) {
       twoStageStart: twoStage ? { g1, g1Pct: round(g1 * 100, 1), roeStartPct: round(roeStartPct, 1), roeStartSource } : null,
     },
     twoStage,
-    stageOneYears: twoStage ? STAGE_1_YEARS : null,
+    stageOneYears: twoStage ? stageYears : null,
     terminalGrowthPct: twoStage ? round(terminalG * 100, 1) : null,
   }
 }

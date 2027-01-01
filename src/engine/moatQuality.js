@@ -27,7 +27,7 @@
 
 import { activeValue } from './dataQuality.js'
 import { latestRealRow } from './formulas.js'
-import { latest } from './reconcileDocs.js'
+import { latest, dateKey } from './reconcileDocs.js'
 
 // ── tunable thresholds (surface in ScoringStudio later) ───────────────────────
 export const MQ_CONFIG = {
@@ -117,12 +117,18 @@ export function assessMoatQuality(data, ratioResult, opts = {}) {
   // Governance signals, each as soon as its own data is in: pledge from a
   // shareholding filing or a document, promoter trend from holdings,
   // related-party from an annual report that has been read.
-  const lp = latest(arData?.pledgeTrend)
-  const pledge = lp ? { last: round(lp.pct, 1), asOf: lp.asOf, high: lp.pct > 20, dir: pledgeDir(arData.pledgeTrend) } : null
-  const promoterTrend = holdings?.promoterSeries?.length ? trendSignal(holdings.promoterSeries) : null
-  const lr = latest(arData?.rptTrend)
-  const rptSignal = lr ? rptReading(lr) : arData?.lastDoc ? { present: false, heavy: false } : null
+  const pledge = pledgeSignal(arData?.pledgeTrend)
+  const promoterTrend = promoterSignal(holdings?.promoterSeries)
+  const rptSignal = arData?.rptTrend?.length ? rptReading(arData.rptTrend) : arData?.lastDoc ? { present: false, heavy: false } : null
   if (!pledge || !rptSignal) flags.push('governance_locked')
+  // Governance concerns, for the valuation's risk premium (valuationAdjust.js).
+  const governance = [
+    pledge?.band === 'high' && { level: 'serious', text: `Promoters have ${pledge.level}% of their shares pledged or encumbered` },
+    (pledge?.band === 'elevated' || (pledge?.rising && pledge?.band !== 'high')) &&
+      { level: 'moderate', text: `Promoter pledge ${pledge.level}%${pledge.rising ? `, up ${pledge.move} pts in a year` : ''}` },
+    promoterTrend?.falling && { level: 'moderate', text: `Promoter holding down ${-promoterTrend.move} pts in a year` },
+    ...(rptSignal?.concerns || []),
+  ].filter(Boolean)
 
   // ── MOAT tier (ROCE level+consistency + margin trend) ───────────────────────
   const moat = isLender
@@ -138,7 +144,7 @@ export function assessMoatQuality(data, ratioResult, opts = {}) {
   // ── QUALITY tier (your High/Medium/Low table) ───────────────────────────────
   const quality = deriveQuality({
     roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSignal, config,
-    sectorType, costOfCapital, npa,
+    sectorType, costOfCapital, npa, promoterTrend,
   })
 
   // ── Implication (pure lookup on Moat × Quality) ─────────────────────────────
@@ -152,7 +158,7 @@ export function assessMoatQuality(data, ratioResult, opts = {}) {
     metrics: {
       roce, grossMargin: { ...gm, derived: gmDerived, estimated: gmEstimated }, opMargin: om, netMargin: nm, roe,
       incRoce, dilution, de, icr, fcfConv, isLender, roa, npa,
-      pledge, promoterTrend, rpt: rptSignal,
+      pledge, promoterTrend, rpt: rptSignal, governance,
     },
     dataFlags: [...new Set(flags)],
   }
@@ -247,19 +253,44 @@ function dilutionSignal(shares) {
   return { trend, pct: round(change, 1) }
 }
 
-function pledgeDir(trend) {
-  const a = (trend || []).map(r => r.pct).filter(x => typeof x === 'number')
-  if (a.length < 2) return 'stable'
-  const last = a[a.length - 1], first = a[0]
-  return last > first + 1 ? 'rising' : last < first - 1 ? 'falling' : 'stable'
+// 'Sep 2026' / 'FY25' → days, for ordering readings and finding the one a year back.
+const whenDays = q => { const t = Date.parse(`1 ${q}`); return Number.isFinite(t) ? t / 864e5 : dateKey(q) * 365 }
+// The reading about a year before the latest (9–15 months back), else null.
+function yearBack(rows, at) {
+  const last = rows[rows.length - 1]
+  const t = whenDays(at(last))
+  const cands = rows.filter(r => { const d = t - whenDays(at(r)); return d >= 270 && d <= 460 })
+  return cands.length ? cands[cands.length - 1] : null
 }
 
-function trendSignal(series) {
-  const a = (series || []).map(s => s.pct).filter(x => typeof x === 'number')
-  if (!a.length) return null
-  const last = a[a.length - 1], first = a[0]
-  const dir = last > first + 0.5 ? 'rising' : last < first - 0.5 ? 'falling' : 'stable'
-  return { last: round(last, 1), dir }
+// Pledge bands, on everything promoters have encumbered (pledge plus
+// non-disposal undertakings and other encumbrances — an NDU is a pledge in
+// all but name): 0 clean, up to 10% watch, 10–25% against, above 25% a serious
+// risk of forced selling. Rising means 2 pts or more above a year earlier.
+export const PLEDGE = { low: 10, high: 25, risePts: 2 }
+function pledgeSignal(trend) {
+  const rows = [...(trend || [])].filter(r => typeof r.pct === 'number').sort((a, b) => whenDays(a.asOf) - whenDays(b.asOf))
+  if (!rows.length) return null
+  const lvl = r => Math.max(r.pct, r.encumberedPct ?? 0)
+  const last = rows[rows.length - 1], back = yearBack(rows, r => r.asOf)
+  const level = round(lvl(last), 1)
+  const move = back ? round(level - lvl(back), 1) : null
+  const band = level === 0 ? 'none' : level <= PLEDGE.low ? 'low' : level <= PLEDGE.high ? 'elevated' : 'high'
+  return { last: round(last.pct, 1), encumbered: last.encumberedPct ?? null, level, asOf: last.asOf, move, band,
+           rising: move != null && move >= PLEDGE.risePts,
+           dir: move == null ? 'stable' : move >= 1 ? 'rising' : move <= -1 ? 'falling' : 'stable' }
+}
+
+// Promoter holding against a year earlier: down 2 pts or more counts against
+// (promoters selling), up 2 pts or more counts for. Below 26% promoters can't
+// block a special resolution on their own — noted, not scored.
+function promoterSignal(series) {
+  const rows = [...(series || [])].filter(p => typeof p.pct === 'number').sort((a, b) => whenDays(a.q) - whenDays(b.q))
+  if (!rows.length) return null
+  const last = rows[rows.length - 1], back = yearBack(rows, p => p.q)
+  const move = back ? round(last.pct - back.pct, 2) : null
+  return { last: round(last.pct, 2), asOf: last.q, move, falling: move != null && move <= -2, rising: move != null && move >= 2,
+           belowBlocking: last.pct < 26, dir: move == null ? 'stable' : move <= -0.5 ? 'falling' : move >= 0.5 ? 'rising' : 'stable' }
 }
 
 // ── tier derivation ───────────────────────────────────────────────────────────
@@ -343,22 +374,44 @@ function deriveMoat({ roce, gm, om, config, costOfCapital = null, measure = 'ROC
 const RPT = { outflowPctNetWorth: 5, tradePctRevenue: 10, royaltyPctRevenue: 2 }
 const crore = v => `₹${Math.round(v).toLocaleString('en-IN')} Cr`
 
-function rptReading(r) {
-  if (r.outflowPct == null && r.tradePct == null) {   // an annual report's single figure
-    return { present: true, level: r.pctOfRevenue, asOf: r.asOf, heavy: (r.pctOfRevenue ?? 0) > 10 }
+// Judged on the last four filings (flows averaged — one quarter's lumpy
+// purchase shouldn't swing it); money out and cheap loans on the latest
+// balance, which is what's owed now.
+function rptReading(trend) {
+  const rows = [...trend].sort((a, b) => whenDays(a.asOf) - whenDays(b.asOf))
+  const filed = rows.filter(r => r.outflowPct != null || r.tradePct != null)
+  if (!filed.length) {                                   // only annual-report readings: one figure each
+    const r = rows[rows.length - 1]
+    const heavy = (r.pctOfRevenue ?? 0) > 10
+    return { present: true, level: r.pctOfRevenue, asOf: r.asOf, heavy,
+             concerns: heavy ? [{ level: 'moderate', text: `Related-party transactions ${r.pctOfRevenue}% of revenue` }] : [] }
   }
-  const out = r.outflowPct ?? 0, trade = r.tradePct ?? 0, roy = r.royaltyPct ?? 0
-  const heavy = out > RPT.outflowPctNetWorth || trade > RPT.tradePctRevenue || roy > RPT.royaltyPctRevenue
+  const recent = filed.slice(-4), last = recent[recent.length - 1]
+  const avg = k => { const v = recent.map(r => r[k]).filter(x => x != null); return v.length ? round(v.reduce((a, b) => a + b, 0) / v.length, 2) : null }
+  const out = last.outflowPct ?? 0
+  const buy = avg('purchasePct'), sell = avg('salePct'), trade = avg('tradePct') ?? 0, roy = avg('royaltyPct') ?? 0
+  const cheap = last.cheapLoans || []
+  const concerns = []
+  if (out > RPT.outflowPctNetWorth) concerns.push({ level: 'serious', text: `Money out to the group ${out}% of net worth` })
+  if (buy != null || sell != null) {
+    if ((buy ?? 0) > RPT.tradePctRevenue) concerns.push({ level: 'moderate', text: `Purchases from the group ${buy}% of revenue` })
+    if ((sell ?? 0) > RPT.tradePctRevenue) concerns.push({ level: 'moderate', text: `Sales to the group ${sell}% of revenue` })
+  } else if (trade > RPT.tradePctRevenue) concerns.push({ level: 'moderate', text: `Trading with the group ${trade}% of revenue` })
+  if (roy > RPT.royaltyPctRevenue) concerns.push({ level: 'moderate', text: `Royalty to the group ${roy}% of revenue` })
+  if (cheap.length) concerns.push({ level: 'moderate', text: `Loans to ${cheap.map(c => `${c.counterparty} at ${round(c.ratePct, 1)}%`).join(', ')} — below market` })
+  const span = recent.length > 1 ? `avg of ${recent.length} filings to ${last.asOf}` : last.asOf
   const parts = [
     `money out to the group ${out}% of net worth`,
-    `trading with it ${trade}% of revenue`,
+    buy != null || sell != null ? `buys from it ${buy ?? 0}% and sells to it ${sell ?? 0}% of revenue` : `trading with it ${trade}% of revenue`,
     roy > 0 && `royalty ${roy}% of revenue`,
-    r.fundingClosing > 0 && `funding from it ${crore(r.fundingClosing)} (not scored)`,
+    cheap.length && `${cheap.length} loan${cheap.length > 1 ? 's' : ''} below market rate`,
+    last.fundingClosing > 0 && `funding from it ${crore(last.fundingClosing)}${last.fundingSharePct != null ? `, ${last.fundingSharePct}% of borrowings` : ''} (not scored)`,
   ].filter(Boolean)
   return {
-    present: true, level: r.tradePct, asOf: r.asOf, heavy,
-    critical: out > RPT.outflowPctNetWorth,               // leakage is the serious one
-    text: `Related party: ${parts.join(' · ')}${r.asOf ? ` (${r.asOf})` : ''}`,
+    present: true, level: trade, asOf: last.asOf, heavy: concerns.length > 0,
+    critical: concerns.some(c => c.level === 'serious'),  // leakage is the serious one
+    concerns, fundingSharePct: last.fundingSharePct ?? null,
+    text: `Related party: ${parts.join(' · ')} (${span})`,
   }
 }
 
@@ -382,7 +435,7 @@ function npaSignal(data) {
 // starts eating into capital; above 6% is a stressed book.
 const NPA = { netStrong: 1, netWeak: 3, netCritical: 6, grossStrong: 3, grossWeak: 6, trendPts: 0.2 }
 
-function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSignal, config,
+function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSignal, config, promoterTrend = null,
                           sectorType = null, costOfCapital = null, npa = null }) {
   const ev = []
   let good = 0, bad = 0, critical = 0
@@ -471,9 +524,19 @@ function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSi
   // Governance — each check runs once its own data is in.
   {
     if (pledge) {
-      const ok = !pledge.high && pledge.dir !== 'rising'
-      ev.push({ ok, text: `Promoter pledge ${pledge.last}% (${pledge.dir})${pledge.asOf ? ` · as of ${pledge.asOf}` : ''}` })
-      pledge.high || pledge.dir === 'rising' ? (bad++, pledge.high && critical++) : good++
+      const against = pledge.band === 'elevated' || pledge.band === 'high' || pledge.rising
+      const ok = against ? false : pledge.band === 'none' ? true : null
+      const incl = pledge.encumbered != null && pledge.encumbered > pledge.last ? ` (${pledge.level}% incl. other encumbrances)` : ''
+      const move = pledge.move == null ? '' : pledge.move === 0 ? ', unchanged in a year' : `, ${pledge.move > 0 ? 'up' : 'down'} ${Math.abs(pledge.move)} pts in a year`
+      ev.push({ ok, text: `Promoter pledge ${pledge.last}%${incl}${move}${pledge.asOf ? ` · as of ${pledge.asOf}` : ''}` })
+      if (against) { bad++; if (pledge.band === 'high') critical++ } else if (pledge.band === 'none') good++
+    }
+    if (promoterTrend) {
+      const ok = promoterTrend.falling ? false : promoterTrend.rising ? true : null
+      const move = promoterTrend.move == null ? '' : `, ${promoterTrend.move > 0 ? 'up' : promoterTrend.move < 0 ? 'down' : 'unchanged'}${promoterTrend.move ? ` ${Math.abs(promoterTrend.move)} pts` : ''} in a year`
+      const block = promoterTrend.belowBlocking ? ' — below 26%, can\'t block a special resolution alone' : ''
+      ev.push({ ok, text: `Promoter holding ${promoterTrend.last}%${move}${block} · as of ${promoterTrend.asOf}` })
+      promoterTrend.falling ? bad++ : promoterTrend.rising ? good++ : null
     }
     if (rptSignal) {
       const ok = !rptSignal.heavy

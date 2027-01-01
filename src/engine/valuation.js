@@ -756,6 +756,29 @@ function waterfallDcfEV(data, wacc, tg, yrs, ntGrowth = null, ntYears = 0, matur
   return pv + terminalValue
 }
 
+/**
+ * The DCF again with Moat & Quality applied (valuationAdjust.js): the
+ * governance premium added to the cost of equity's share of WACC, and growth
+ * fading to terminal over the moat's advantage period instead of 5 years.
+ * Same waterfall, cash and debt as the original — only those two inputs move.
+ * @returns { value, wacc, fadeYears } or null
+ */
+export function adjustedIntrinsicValue(data, r, valuation, assumptions = {}, adj) {
+  const wacc0 = valuation?.assumptions?.wacc
+  if (!adj || !(wacc0 > 0) || !r?.shares || !valuation?.intrinsicValue) return null
+  const D = r.totalDebt > 0 ? r.totalDebt : 0
+  const equityWeight = r.marketCap > 0 ? r.marketCap / (r.marketCap + D) : 1
+  const wacc = wacc0 + adj.kePremium * equityWeight
+  const { termGrowth, projYears } = valuation.assumptions
+  const ntG = assumptions.nearTermGrowth != null ? assumptions.nearTermGrowth : null
+  const ntY = ntG != null ? (assumptions.nearTermYears || 5) : 0
+  const fadeYears = Math.min(projYears, Math.max(ntY + 1, adj.advantageYears))
+  const ev = waterfallDcfEV(data, wacc, termGrowth, projYears, ntG, ntY, fadeYears)
+  if (ev == null) return null
+  const value = (ev + (r.cash ?? 0) - (r.totalDebt ?? 0)) / r.shares
+  return value > 0 ? { value, wacc, fadeYears } : null
+}
+
 // Enterprise PV → equity value per share, with a growth fade toward terminal.
 function dcfPerShare(cfBase, g, wacc, tg, yrs, cash, debt, shares, ntGrowth = null, ntYears = 0) {
   // cash/debt are never null now — ratios.js assumes nil cash and flags it, so the
