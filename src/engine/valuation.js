@@ -12,8 +12,7 @@
  */
 import { getApplicableModels } from './stage.js'
 import { computePeg } from './peg.js'
-import { capmCostOfEquity, DEFAULT_RISK_FREE_BY_MARKET, TERMINAL_GROWTH_BY_MARKET } from './requiredReturn.js'
-import { sectorPe as getSectorPe, sectorEvEbitda as getSectorEvEbitda, sectorEvSales as getSectorEvSales, financialPb } from './sectorMultiples.js'
+import { capmCostOfEquity, DEFAULT_RISK_FREE_BY_MARKET, longTermGrowth } from './requiredReturn.js'
 import { screenedPeerBand } from './peerBands.js'
 import { TIER } from './methodologyTier.js'
 import { activeValue } from './dataQuality.js'
@@ -31,26 +30,9 @@ export function runValuation(data, r, stage, sectorType, assumptions = {}) {
   r = r || {}
   const modelMeta = getApplicableModels(stage, sectorType)
 
-  // sectorPe: sector median (NOT stock's own PE — that's circular)
-  const sectorPeDefault = getSectorPe(data)
-  // sectorEvEb: sector median EV/EBITDA (NOT the stock's own multiple — that
-  // was circular: EBITDA x its own current multiple always reproduces close
-  // to today's price, clamped or not, and can never independently say the
-  // stock is over/undervalued. This was the exact mechanism that made Dixon
-  // Technologies' "Fair Value via EV/EBITDA" read as cheap-relative-to-nothing
-  // and triggered this whole valuation audit. Peer EV/EBITDA data isn't
-  // fetched (needs a per-peer quoteSummary() call the free batched quote()
-  // doesn't carry — confirmed, deferred) so the sector table is the anchor.
-  const sectorEvEbDefault = getSectorEvEbitda(data)
-  // sectorPs: sector median EV/Sales (NOT the stock's own net margin ÷ 8 —
-  // that was a heuristic with no peer/sector anchor at all, despite P/S being
-  // conceptually a relative-multiple model. It also required netM > 0 to
-  // compute anything, which disqualified exactly the loss-making companies
-  // P/S exists to serve — PRE_REVENUE and GROWTH stages weight this model
-  // specifically because their earnings aren't usable yet. Same sector table
-  // (sectorMultiples.js) valuation.js's EV/EBITDA model and Market
-  // Expectation's Sales variant already use.
-  const sectorPsDefault = getSectorEvSales(data)
+  // Relative valuation is against real peers only: with fewer than three
+  // usable peers a relative row doesn't compute (no sector-table stand-in).
+  // A multiple typed into the assumptions by hand still applies.
 
   // liveRiskFree/market: threaded from AppContext's shared fetch (Phase 8) —
   // null until that resolves, which is fine, computeWacc() always falls back
@@ -77,14 +59,14 @@ export function runValuation(data, r, stage, sectorType, assumptions = {}) {
   // None of them were legitimate free-drag assumptions, so the override
   // slot itself is closed here, not just the UI that used to reach it.
   const wacc = waccDefault
-  const termGrowth = TERMINAL_GROWTH_BY_MARKET[market] ?? TERMINAL_GROWTH_BY_MARKET.IN
+  const termGrowth = longTermGrowth(assumptions.liveRiskFree, market)
   const growthRate = growthResult.growth
 
   const {
     projYears  = 10,
-    sectorPe   = sectorPeDefault,
-    sectorEvEb = sectorEvEbDefault,
-    sectorPs   = sectorPsDefault,
+    sectorPe   = null,
+    sectorEvEb = null,
+    sectorPs   = null,
     // Optional near-term (guidance) window: grow at nearTermGrowth for
     // nearTermYears, then fade toward terminal. Drives the FORWARD DCF only;
     // the reverse-DCF (market-implied) stays independent so the comparison holds.
@@ -115,7 +97,9 @@ export function runValuation(data, r, stage, sectorType, assumptions = {}) {
   const latestIncDcf = latestRealRow((data?.reportedIncomeHistory || []).filter(x => !x.synthetic))
   const fcffValue = activeValue(latestIncDcf, 'fcff', data?.basis)?.value
   const cfBaseDcf = fcffValue > 0 ? fcffValue : null
-  if (isApplicable('dcf', modelMeta) && r.shares) {
+  // A perpetuity needs the discount rate above long-term growth (with a point
+  // to spare, or the terminal value divides by almost nothing).
+  if (isApplicable('dcf', modelMeta) && r.shares && wacc > termGrowth + 0.01) {
     // Preferred: the multi-year waterfall DCF — each projection year's FCFF
     // comes from re-running the earnings waterfall's own output (constant
     // historically-normalized margins/ratios, growth fading from year 1's
@@ -204,13 +188,13 @@ export function runValuation(data, r, stage, sectorType, assumptions = {}) {
     const peBand = screenedPeerBand({ peers, metric: 'forwardPe', targetFin, eligibilityMetric: 'pe' })
       || screenedPeerBand({ peers, metric: 'pe', targetFin, eligibilityMetric: 'pe' })
     const targetPe = peBand?.median ?? sectorPe
+    if (targetPe > 0) {
     const note = peBand
       ? `EPS × peer median ${targetPe}× P/E (${peBand.count} peers${screeningSuffix(peBand)})`
-      : `EPS × sector median ${targetPe}× P/E`
-    // DERIVED when a real peer band anchors it (real data + a percentile
-    // formula); ASSUMED when it falls to the static sector table, which has
-    // no anchor beyond this app's own directional judgment.
+      : `EPS × your ${targetPe}× P/E`
+    // DERIVED from a real peer band; ASSUMED when it's a multiple set by hand.
     results.pe = { value: r.eps * targetPe, note, tier: peBand ? TIER.DERIVED : TIER.ASSUMED }
+    }
   }
 
   // ── EV/EBITDA ── real peer median first, sector-median table otherwise —
@@ -228,7 +212,7 @@ export function runValuation(data, r, stage, sectorType, assumptions = {}) {
     if (perShare > 0) {
       const note = evEbBand
         ? `EBITDA × peer median ${targetEvEb.toFixed(1)}× EV/EBITDA (${evEbBand.count} peers${screeningSuffix(evEbBand)})`
-        : `EBITDA × ${targetEvEb.toFixed(1)}× sector median EV/EBITDA`
+        : `EBITDA × your ${targetEvEb.toFixed(1)}× EV/EBITDA`
       results.evEbitda = { value: perShare, note, tier: evEbBand ? TIER.DERIVED : TIER.ASSUMED }
     }
   }
@@ -254,12 +238,6 @@ export function runValuation(data, r, stage, sectorType, assumptions = {}) {
     if (pbBand) {
       targetPb = pbBand.median
       pbNote = `Book x ${targetPb.toFixed(1)}x (peer median PB, ${pbBand.count} peers${screeningSuffix(pbBand)})`
-    } else if (isFinancialSector) {
-      targetPb = financialPb(sectorType)
-      pbNote = `Book x ${targetPb.toFixed(1)}x (sector median PB)`
-      // financialPb() is a flat asserted number per sector type (bank/nbfc/
-      // insurance) — same category as the sector tables, no external anchor.
-      pbTier = TIER.ASSUMED
     }
     // No peer data and not a financial sector: P/B simply doesn't compute
     // here, same as any other model whose real inputs aren't available. This
@@ -291,7 +269,7 @@ export function runValuation(data, r, stage, sectorType, assumptions = {}) {
     if (perShare > 0) {
       const note = psBand
         ? `Revenue × peer median ${targetPs.toFixed(1)}× EV/Sales (${psBand.count} peers${screeningSuffix(psBand)})`
-        : `Revenue × ${targetPs.toFixed(1)}× sector median EV/Sales`
+        : `Revenue × your ${targetPs.toFixed(1)}× EV/Sales`
       results.ps = { value: perShare, note, tier: psBand ? TIER.DERIVED : TIER.ASSUMED }
     }
   }
@@ -435,7 +413,7 @@ export function runValuation(data, r, stage, sectorType, assumptions = {}) {
     secondaryChecks,
     impliedGrowth,
     assumptions: { wacc, termGrowth, projYears, growthRate, sectorPe, sectorEvEb, sectorPs },
-    defaults: { wacc: waccDefault, termGrowth: TERMINAL_GROWTH_BY_MARKET[market] ?? TERMINAL_GROWTH_BY_MARKET.IN, projYears: 10, growthRate: growthResult.growth, sectorPe: sectorPeDefault, sectorEvEb: sectorEvEbDefault, sectorPs: sectorPsDefault }
+    defaults: { wacc: waccDefault, termGrowth, projYears: 10, growthRate: growthResult.growth, sectorPe: null, sectorEvEb: null, sectorPs: null }
   }
 }
 
@@ -810,7 +788,7 @@ export function reverseDcfGrowth(r, data, { wacc, termGrowth, projYears = 10 } =
   // wacc discounts every cash flow in the solve below — a null wacc silently
   // coerces to 0 in arithmetic (no discounting at all), which would return a
   // confidently wrong implied growth rather than none. Requires a real WACC.
-  if (!(cfForRev && r.price > 0 && r.shares && r.totalDebt != null && wacc != null)) return null
+  if (!(cfForRev && r.price > 0 && r.shares && r.totalDebt != null && wacc != null && wacc > termGrowth + 0.01)) return null
   const targetEV = r.price * r.shares + r.totalDebt - r.cash
   return solveGrowth(cfForRev, targetEV, wacc, termGrowth, projYears)
 }

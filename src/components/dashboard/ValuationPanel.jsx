@@ -229,64 +229,6 @@ export default function ValuationPanel({ open, onClose }) {
         </div>
       )}
 
-      {/* Edit Assumptions / Restore Defaults */}
-      <div className="flex items-center gap-3">
-        <button onClick={() => setShowSliders(!showSliders)}
-          className="text-xs text-accent hover:text-accent-light">
-          {showSliders ? '▲ Hide' : '▼ Edit Assumptions ✎'}
-        </button>
-        {showSliders && (
-          <button onClick={restoreDefaults}
-            className="text-xs text-slate-500 hover:text-slate-300">
-            ↺ Restore Defaults
-          </button>
-        )}
-      </div>
-
-      {showSliders && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-          {/* WACC, Terminal Growth and FCF Growth used to be sliders here
-              too, tagged DERIVED. That tag was the tell: they aren't
-              judgment calls the way a sector multiple is. WACC is now a
-              real CAPM computation off this app's own beta regression;
-              Terminal Growth is a flat, disclosed market-level convention
-              with no per-company discretion to exercise; FCF Growth already
-              defaulted to the same measured revenue CAGR every other
-              consumer uses, and DECLINES (no invented flat 8%) when that
-              can't be measured — the same "fail rather than substitute"
-              discipline this whole app applies elsewhere. A free-drag
-              slider let a user override any of these with an arbitrary
-              number, bypassing exactly that discipline. Sensitivity to
-              WACC/growth is still visible — see the DCF Sensitivity grid
-              below, which sweeps a real, derived range around the actual
-              computed values instead of an arbitrary manual one. Only
-              genuine judgment calls remain editable here: what THIS sector
-              should trade at has no computable answer.
-          */}
-          {[
-            { key: 'sectorPe',   label: 'Sector P/E',       min: 5,   max: 60, step: 1,   pct: false, def: 20, tier: TIER.ASSUMED },
-            { key: 'sectorEvEb', label: 'Sector EV/EBITDA', min: 4,   max: 30, step: 0.5, pct: false, def: 12, tier: TIER.ASSUMED },
-            { key: 'sectorPs',   label: 'Sector EV/Sales',  min: 0.5, max: 10, step: 0.5, pct: false, def: 3, tier: TIER.ASSUMED },
-          ].map(s => {
-            const seed = assumptions[s.key] ?? valuation.defaults?.[s.key]
-            const curVal = s.pct
-              ? ((localAssumptions[s.key] ?? seed ?? s.def / 100) * 100)
-              : (localAssumptions[s.key] ?? seed ?? s.def)
-            const display = s.pct ? curVal.toFixed(1) + '%' : curVal.toFixed(s.key === 'sectorPe' ? 0 : 1) + '×'
-            return (
-              <div key={s.key}>
-                <div className="flex justify-between text-xs text-slate-400 mb-1">
-                  <span className="flex items-center gap-1">{s.label}<ProvenanceTag tier={s.tier} compact /></span>
-                  <span className="text-white font-mono">{display}</span>
-                </div>
-                <input type="range" min={s.min} max={s.max} step={s.step} value={curVal}
-                  onChange={e => updateAssumption(s.key, s.pct ? parseFloat(e.target.value) / 100 : parseFloat(e.target.value))}
-                  className="w-full accent-accent" />
-              </div>
-            )
-          })}
-        </div>
-      )}
     </div>
   )
 }
@@ -1184,7 +1126,7 @@ function AdjustedLine({ cur, value, upside, base, detail, adj }) {
   return (
     <div className="mt-1 pl-2 border-l-2 border-accent/40">
       <div className="flex items-baseline justify-between gap-2 min-w-0">
-        <span className="text-[11px] text-slate-400 shrink-0">With moat &amp; governance</span>
+        <span className="text-[11px] text-slate-400 shrink-0 flex items-center gap-1">With moat &amp; governance<ProvenanceTag tier={TIER.ASSUMED} compact /></span>
         <span className="font-mono text-slate-200 text-right">
           {cur}{Math.round(value).toLocaleString('en-IN')}
           {upside != null && (
@@ -1194,6 +1136,7 @@ function AdjustedLine({ cur, value, upside, base, detail, adj }) {
         </span>
       </div>
       <div className="text-[10px] text-slate-600 mt-0.5">{adjustmentLabel(adj)}{detail ? ` · ${detail}` : ''}</div>
+      <div className="text-[10px] text-slate-600 mt-0.5">Assumed: the years each moat tier keeps returns above the cost of equity (Very wide 15, Wide 10, Narrow 5, None 1) and the governance premium (+1.5 pts serious, +0.5 moderate, at most 2.5) are set by the app, not measured.</div>
       {!(adj.checked.pledge && adj.checked.relatedParty && adj.checked.promoterHolding) && (
         <div className="text-[10px] text-neutral mt-0.5">
           Governance only partly checked — {[!adj.checked.pledge && 'no pledge data', !adj.checked.relatedParty && 'no related-party data',

@@ -27,17 +27,14 @@ export const ERP_BY_MARKET = { IN: 0.065, US: 0.065 }
 // Value — a core, always-on feature — never goes blank for lack of a key.
 export const DEFAULT_RISK_FREE_BY_MARKET = { IN: 0.07, US: 0.045 }
 
-// Terminal growth cannot exceed the economy forever — a company growing
-// faster than nominal GDP in perpetuity eventually becomes the economy.
-// Split by market, not flat: India's long-run nominal GDP growth (real
-// growth + inflation) runs meaningfully higher than the US's, so one shared
-// rate either overstates a mature US company's terminal value or understates
-// an Indian one's. Not live-fetched like Rf/ERP — there's no market that
-// prices "the long-run perpetual growth rate"; it's a modeling assumption
-// bounded by a constraint, not an observable quote. Shared by DCF's terminal
-// value, Justified Multiple's two-stage fade, and Market Expectation's
-// reverse-DCF variant.
-export const TERMINAL_GROWTH_BY_MARKET = { IN: 0.05, US: 0.025 }
+// Long-term (perpetual) growth = the risk-free rate (Damodaran): nothing grows
+// faster than the economy forever, and the long government bond yield is the
+// market's own price of the economy's nominal growth. Follows the fetched
+// rate; the fallback rate when none has been fetched. Used by the DCF's
+// terminal value, the justified multiples and the reverse DCF.
+export function longTermGrowth(riskFreeRate, market = 'IN') {
+  return riskFreeRate > 0 ? riskFreeRate : (DEFAULT_RISK_FREE_BY_MARKET[market] ?? DEFAULT_RISK_FREE_BY_MARKET.IN)
+}
 
 export const marketOf = (currency) => (currency === 'INR' ? 'IN' : 'US')
 

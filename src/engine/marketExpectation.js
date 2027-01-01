@@ -19,8 +19,7 @@
  */
 
 import { SECTOR_TYPES } from './stage.js'
-import { capmCostOfEquity, DEFAULT_RISK_FREE_BY_MARKET, TERMINAL_GROWTH_BY_MARKET } from './requiredReturn.js'
-import { sectorPe, sectorEvSales, sectorEvFcf, financialPe, financialSales } from './sectorMultiples.js'
+import { capmCostOfEquity, DEFAULT_RISK_FREE_BY_MARKET, longTermGrowth } from './requiredReturn.js'
 import { screenedPeerBand } from './peerBands.js'
 import { reverseDcfGrowth, computeWacc } from './valuation.js'
 import { TIER } from './methodologyTier.js'
@@ -153,8 +152,8 @@ function getSalesMultiple(sectorType, ratios, data, peers, targetFin) {
   // its own separate copy that happened to agree, with nothing keeping the
   // two in sync if either changed. Both branches here are ASSUMED — flat
   // asserted numbers, no external anchor.
-  const isFinancial = [SECTOR_TYPES.INSURANCE, SECTOR_TYPES.BANK, SECTOR_TYPES.NBFC].includes(sectorType)
-  return { value: isFinancial ? financialSales(sectorType) : sectorEvSales(data), tier: TIER.ASSUMED, source: 'sector' }
+  // No sector table: without a peer or own multiple there is none to use.
+  return { value: null, tier: null, source: 'none' }
 }
 
 // P/E gets a third, PREFERRED tier the other two multiples can't: real peer
@@ -175,8 +174,7 @@ function getPeMultiple(sectorType, ratios, data, peers, targetFin) {
 
   const actual = ratios?.pe?.value
   if (actual != null && actual > 0 && actual < 60) return { value: Math.round(actual), tier: TIER.DERIVED, source: 'own' }
-  const isFinancial = [SECTOR_TYPES.INSURANCE, SECTOR_TYPES.BANK, SECTOR_TYPES.NBFC].includes(sectorType)
-  return { value: isFinancial ? financialPe(sectorType) : sectorPe(data), tier: TIER.ASSUMED, source: 'sector' }
+  return { value: null, tier: null, source: 'none' }
 }
 
 // EV/FCFF anchor — same two-tier pattern as Sales above: the stock's own
@@ -199,7 +197,7 @@ function getFcfMultiple(sectorType, ratios, data, peers, targetFin) {
 
   const actual = ratios?.evFcff?.value
   if (actual != null && actual > 0 && actual < 50) return { value: Math.round(actual), tier: TIER.DERIVED, source: 'own' }
-  return { value: sectorEvFcf(data), tier: TIER.ASSUMED, source: 'sector' }
+  return { value: null, tier: null, source: 'none' }
 }
 
 // Three genuinely different claims depending on source, not one sentence
@@ -216,6 +214,7 @@ function getMultipleRationale(type, sectorType, value, source, peerCount, result
   const label = type === 'sales' ? 'Sales' : type === 'fcf' ? 'FCFF' : 'P/E'
   const metricName = type === 'sales' ? 'EV/Revenue' : type === 'fcf' ? 'EV/FCFF' : 'P/E'
 
+  if (source === 'none') return `No ${metricName} to use: no peer median, and its own is missing or too extreme.`
   if (source === 'peer') {
     // A screening fallback (too few peers passed financial eligibility — see
     // peerBands.js's screenedPeerBand) must say so here, not read like a
@@ -511,7 +510,7 @@ const isFinancial = ['insurance', 'bank', 'nbfc'].includes(sectorType)
   // cash to both be known. When either was missing this rendered as a normal,
   // seemingly-live card with nothing inside it, instead of the same clean N/A
   // treatment the other two variants get when they can't compute.
-  if (revenue != null && revenue > 0 && marketCap && evTarget != null) {
+  if (revenue != null && revenue > 0 && marketCap && evTarget != null && terminalSalesMultiple > 0) {
     // enterpriseDiscountRate (WACC), not discountRate (Ke) — this variant
     // solves against evTarget, an ENTERPRISE value, see the note above.
     const impliedG = solveImpliedGrowth(revenue, evTarget, terminalSalesMultiple, enterpriseDiscountRate, horizon)
@@ -543,7 +542,8 @@ const isFinancial = ['insurance', 'bank', 'nbfc'].includes(sectorType)
   } else {
     variants.sales = {
       applicable: false,
-      reason: revenue == null ? 'Revenue data not available'
+      reason: !(terminalSalesMultiple > 0) ? 'No peer multiple, and its own is missing or too extreme to use — no maturity multiple to solve against (confirm peers to enable this)'
+        : revenue == null ? 'Revenue data not available'
         : !(revenue > 0) ? 'Revenue is zero or negative'
         : !marketCap ? 'Market cap not available'
         : 'Debt and/or cash not available — needed to bridge market cap to enterprise value'
@@ -551,7 +551,7 @@ const isFinancial = ['insurance', 'bank', 'nbfc'].includes(sectorType)
   }
 
   // ── Earnings-based ──────────────────────────────────────────────────────────
-  if (netProfit != null && netProfit > 0 && marketCap) {
+  if (netProfit != null && netProfit > 0 && marketCap && terminalPeMultiple > 0) {
     const impliedG = solveImpliedGrowth(netProfit, marketCap, terminalPeMultiple, discountRate, horizon)
     const sanity   = impliedG != null
       ? buildSanityTable(netProfit, marketCap, terminalPeMultiple, discountRate, horizon, impliedG)
@@ -581,7 +581,8 @@ const isFinancial = ['insurance', 'bank', 'nbfc'].includes(sectorType)
   } else {
     variants.earnings = {
       applicable: false,
-      reason: netProfit == null ? 'Net Profit data not available'
+      reason: !(terminalPeMultiple > 0) ? 'No peer multiple, and its own is missing or too extreme to use — no maturity multiple to solve against (confirm peers to enable this)'
+        : netProfit == null ? 'Net Profit data not available'
         : netProfit <= 0 ? 'Company is loss-making — earnings-based method not applicable'
         : 'Insufficient data'
     }
@@ -595,7 +596,7 @@ const isFinancial = ['insurance', 'bank', 'nbfc'].includes(sectorType)
   // Base metric is FCFF (see the note on fcffValue above) — the same
   // materialized field the forward DCF and Reverse DCF below both read, so
   // all three "cash flow" lenses in this app now agree on what that means.
-  if (fcffValue > 0 && evTarget != null) {
+  if (fcffValue > 0 && evTarget != null && assumptions.terminalFcfMultiple > 0) {
     // EV/FCFF terminal multiple — enterpriseDiscountRate (WACC), not
     // discountRate (Ke) — see the note on evTarget above; this variant
     // solves against an ENTERPRISE value.
@@ -627,7 +628,8 @@ const isFinancial = ['insurance', 'bank', 'nbfc'].includes(sectorType)
   } else {
     variants.fcf = {
       applicable: false,
-      reason: fcffValue != null && fcffValue <= 0
+      reason: !(assumptions.terminalFcfMultiple > 0) && fcffValue > 0 ? 'No peer multiple, and its own is missing or too extreme to use — no maturity multiple to solve against (confirm peers to enable this)'
+        : fcffValue != null && fcffValue <= 0
         ? (isFinancial
             ? 'FCFF is negative or not a meaningful concept for banks/insurers (interest is their core business, not a financing cost to add back) — use Earnings-based instead.'
             : 'Free Cash Flow to Firm is negative — FCF-based method not applicable')
@@ -659,7 +661,7 @@ const isFinancial = ['insurance', 'bank', 'nbfc'].includes(sectorType)
     // multiple overrides, which are a different convention) — editable via
     // the same onAssumptionChange mechanism the panel already uses.
     const market = opts.market ?? 'IN'
-    const reverseDcfTermGrowth = overrides.reverseDcfTermGrowth ?? (TERMINAL_GROWTH_BY_MARKET[market] ?? TERMINAL_GROWTH_BY_MARKET.IN)
+    const reverseDcfTermGrowth = overrides.reverseDcfTermGrowth ?? longTermGrowth(opts.liveRiskFree, market)
     const impliedG = reverseDcfGrowth(r, data, { wacc: enterpriseDiscountRate, termGrowth: reverseDcfTermGrowth, projYears: horizon })
     variants.reverseDcf = {
       applicable: impliedG != null,

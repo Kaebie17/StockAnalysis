@@ -21,7 +21,7 @@
  * reading arrived at independently, not an error in either.
  */
 
-import { capmCostOfEquity, TERMINAL_GROWTH_BY_MARKET } from './requiredReturn.js'
+import { capmCostOfEquity, longTermGrowth } from './requiredReturn.js'
 import { TIER } from './methodologyTier.js'
 import { activeValue } from './dataQuality.js'
 import { latestRealRow, averagePayoutPct, fieldHistory, resolveAnnualRoe, extrapolatedCurrentYearMetric } from './formulas.js'
@@ -317,7 +317,7 @@ export function justifiedMultiples(ratioResult, opts = {}) {
   })
   const rr = requiredReturn({ riskFreeRate, beta, equityRiskPremium, market, betaMeta })
   const sg = sustainableGrowth({ roe, payoutPct })
-  const terminalG = TERMINAL_GROWTH_BY_MARKET[market] ?? TERMINAL_GROWTH_BY_MARKET.IN
+  const terminalG = longTermGrowth(riskFreeRate, market)
 
   const missing = []
   if (!rr) missing.push('risk-free rate')
