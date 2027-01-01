@@ -4,6 +4,7 @@ import { readTable, tagLineItems, itemsFromLines, sectionLabel, OTHER } from '..
 import { isReportedCell, figureWins, screenerVintages } from '../../utils/pasteParser.js'
 import { tableToText, UNITS, TYPES } from '../../utils/workbookImport.js'
 import { METRICS } from '../../engine/metrics.js'
+import { splitQuarters } from '../../utils/quarterSplit.js'
 
 // Row keys that say which period a row is, not a figure.
 const PERIOD_KEYS = new Set(['year', 'period', 'quarterIndex', 'fiscalYear', 'fiscalYearFull', 'assumedIndianFY'])
@@ -28,11 +29,20 @@ export default function WorkbookImport({
   const display = isInr ? { value: 1e7, label: '₹ Cr' } : { value: 1e6, label: 'million' }
   const set = (id, patch) => setSettings(prev => ({ ...prev, [id]: { ...prev[id], ...patch } }))
 
+  // A filing's half-year, nine-month and full-year P&L, for splitting into quarters.
+  const spans = (workbook.spans || []).map(sp => ({ ...sp, parsed: readTable(sp.fixedText, 'quarterly', sp.readOpts || {}) }))
+  const splitNotes = []
   const parsed = Object.fromEntries(tables.map(t => {
     const { type, unit } = settings[t.id]
     if (type === 'skip' || t.kind) return [t.id, null]
-    const r = readTable(t.fixedText || tableToText(t), type, t.readOpts || {})
+    let r = t.fixedText === '' ? { rows: [], lineItems: [], matchedCount: 0 } : readTable(t.fixedText || tableToText(t), type, t.readOpts || {})
     const scale = UNITS[unit]?.value ?? 1
+    // Quarters the filing implies: the span less the quarters known for the rest of it.
+    if (type === 'quarterly' && spans.length) {
+      const sp = splitQuarters({ ...r, scale }, spans, y => existingRow?.('quarterly', y))
+      splitNotes.push(...sp.notes)
+      r = { ...r, rows: sp.rows, lineItems: sp.lineItems, matchedCount: Math.max(r.matchedCount || 0, sp.rows.length) }
+    }
     // Median ratio of this sheet's figure to the app's own, over overlapping periods.
     const f = CHECK_FIELD[type]
     const ratios = f ? (r.rows || []).map(row => {
@@ -52,6 +62,7 @@ export default function WorkbookImport({
     return [t.id, { ...r, previewRows: rows, fromLines, scale, ratio }]
   }))
 
+  const note = [workbook.note, ...splitNotes].filter(Boolean).join(' ') || null
   const included = tables.filter(t => !t.kind && settings[t.id].type !== 'skip' && (parsed[t.id]?.matchedCount > 0 || parsed[t.id]?.lineItems?.length > 0))
   // Shareholding and related-party pages: imported or not, each on its own.
   const extras = tables.filter(t => t.kind && settings[t.id].type !== 'skip' && !undated(t))
@@ -108,7 +119,7 @@ export default function WorkbookImport({
     return (
       <div className="space-y-3">
         {steps}
-        {workbook.note && <p className="text-[11px] text-slate-500">{workbook.note}</p>}
+        {note && <p className="text-[11px] text-slate-500">{note}</p>}
         <div className="text-xs text-slate-400">
           {workbook.company ? <>From <span className="text-slate-200">{workbook.company}</span>. </> : null}
           {workbook.ignored > 0 && `${workbook.ignored} other table${workbook.ignored === 1 ? '' : 's'} had no recognisable rows and ${workbook.ignored === 1 ? 'is' : 'are'} left out.`}
@@ -174,7 +185,7 @@ export default function WorkbookImport({
     return (
       <div className="space-y-3">
         {steps}
-        {workbook.note && <p className="text-[11px] text-slate-500">{workbook.note}</p>}
+        {note && <p className="text-[11px] text-slate-500">{note}</p>}
         <div className="text-xs">
           <div className="text-slate-200 font-medium">{t.title}</div>
           <div className="text-slate-500">{t.sheet}</div>
@@ -209,7 +220,7 @@ export default function WorkbookImport({
   return (
     <div className="space-y-3">
       {steps}
-      {workbook.note && <p className="text-[11px] text-slate-500">{workbook.note}</p>}
+      {note && <p className="text-[11px] text-slate-500">{note}</p>}
       <div className="text-xs">
         <div className="text-slate-200 font-medium">{t.title || t.sheet}</div>
         <div className="text-slate-500">

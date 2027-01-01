@@ -143,22 +143,26 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
     const perShare = PER_SHARE.test(tag)
     if (!perShare && !/^INR$/i.test(unit)) continue                  // shares, percentages, other currencies
     if (perShare && !BASIC_EPS.test(tag)) continue
-    const type = c.kind === 'instant' ? 'balance' : c.kind === 'quarter' ? 'quarterly' : c.kind === 'partial' ? 'partial' : CASH_FLOW.test(tag) ? 'cashflow' : 'income'
+    const cf = CASH_FLOW.test(tag)
+    if (c.kind === 'partial' && cf) { partial.add(`the ${label(c.start)} – ${label(c.date)} cash flow`); continue }
+    const type = c.kind === 'instant' ? 'balance' : c.kind === 'quarter' ? 'quarterly' : c.kind === 'partial' ? 'partial' : cf ? 'cashflow' : 'income'
     if (!facts.has(tag)) facts.set(tag, {})
     const byType = facts.get(tag)
-    ;(byType[type] ||= {})[c.kind === 'partial' ? `${c.start}|${c.date}` : c.date] = perShare ? n : n / 1e7   // ₹ crore, as Screener shows
+    const v = perShare ? n : n / 1e7                                // ₹ crore, as Screener shows
+    ;(byType[type] ||= {})[c.kind === 'partial' ? `${c.start}|${c.date}` : c.date] = v
+    // A year's P&L is also a span to split into quarters (quarterSplit.js).
+    if (c.kind === 'annual' && !cf) (byType.partial ||= {})[`${c.start}|${c.date}`] = v
   }
-  // Half-year / nine-month figures: the earlier part of the year is the
-  // cumulative figure less this quarter (Apr–Sep less Jul–Sep = Apr–Jun).
-  // When that earlier part is one quarter it goes in as that quarter, as this
-  // later filing states it; longer remainders and cash flow aren't kept.
+  // Half-year figures: the earlier quarter is the half-year less this quarter
+  // (Apr–Sep less Jul–Sep = Apr–Jun), as this later filing states it. Longer
+  // spans are split in the preview with the app's own quarters (quarterSplit.js).
   const quarterStarts = Object.fromEntries(Object.values(ctx).filter(c => c.kind === 'quarter').map(c => [c.date, c.start]))
   const derived = new Set()
   for (const c of Object.values(ctx).filter(c => c.kind === 'partial')) {
     const qStart = quarterStarts[c.date]
     const rest = qStart && (Date.parse(qStart) - Date.parse(c.start)) / 864e5
-    const span = `${label(c.start.slice(0, 7) + '-01')} – ${label(c.date)}`
-    if (!(rest > 85 && rest < 95)) { partial.add(`the ${span} figures`); continue }
+    const span = `${label(c.start)} – ${label(c.date)}`
+    if (!(rest > 85 && rest < 95)) continue
     const qEnd = new Date(Date.parse(qStart) - 864e5).toISOString().slice(0, 10)
     for (const [tag, byType] of facts) {
       const cum = byType.partial?.[`${c.start}|${c.date}`], q = byType.quarterly?.[c.date]
@@ -166,13 +170,11 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
       ;(byType.quarterly[qEnd] ??= Math.round((cum - q) * 1e4) / 1e4)
       derived.add(`the ${label(qEnd)} quarter (${span} less ${label(c.date)})`)
     }
-    partial.add(`the ${span} cash flow`)
   }
-  for (const byType of facts.values()) delete byType.partial
 
   // type → label → { date → value }
-  const tables = { income: {}, quarterly: {}, balance: {}, cashflow: {} }
-  const order = { income: [], quarterly: [], balance: [], cashflow: [] }
+  const tables = { income: {}, quarterly: {}, balance: {}, cashflow: {}, partial: {} }
+  const order = { income: [], quarterly: [], balance: [], cashflow: [], partial: [] }
   const put = (type, name, date, v) => {
     const row = tables[type][name] || (tables[type][name] = {}, order[type].push(name), tables[type][name])
     row[date] = v
@@ -209,6 +211,9 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
   const fyEnd = (toIsoDate(xml.match(/<[\w-]+:DateOfEndOfFinancialYear\b[^>]*>([^<]+)</)?.[1]) || '0000-03-31').slice(5)
   const interim = new Set()
   const TITLES = { income: 'Profit & Loss', quarterly: 'Quarterly results', balance: 'Balance Sheet', cashflow: 'Cash Flow' }
+  const readOpts = { exactOnly: true, unknownTo: '__other', sourceName: 'XBRL', minPeriods: 1,
+    centralLabels: ITEMS.map(([l]) => norm(l)), repoLabels: Object.values(PARTS).map(norm) }
+  const fmt = v => (v == null ? '' : String(Math.round(v * 100) / 100))
   const out = []
   for (const type of ['income', 'quarterly', 'balance', 'cashflow']) {
     const rows = order[type]
@@ -224,16 +229,25 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
       : dates
     if (type === 'balance') for (const d of dates) if (d.slice(5) !== fyEnd) interim.add(label(d))
     if (!keep.length) continue
-    const fmt = v => (v == null ? '' : String(Math.round(v * 100) / 100))
     const lines = ['\t' + keep.map(label).join('\t'), ...rows
       .filter(r => keep.some(d => tables[type][r][d] != null))
       .map(r => [r, ...keep.map(d => fmt(tables[type][r][d]))].join('\t'))]
     out.push({
       id: `xbrl-${type}`, sheet: 'XBRL', title: TITLES[type], basis, unit: 'crore', unitText: 'Converted from rupees to ₹ crore',
-      type, fixedText: lines.join('\n'),
-      readOpts: { exactOnly: true, unknownTo: '__other', sourceName: 'XBRL', minPeriods: 1,
-        centralLabels: ITEMS.map(([l]) => norm(l)), repoLabels: Object.values(PARTS).map(norm) },
+      type, fixedText: lines.join('\n'), readOpts,
     })
+  }
+  // Half-year, nine-month and full-year P&L, one column each, read as if a
+  // quarter ending on the span's end — split into quarters in the preview.
+  const spans = [...new Set(order.partial.flatMap(r => Object.keys(tables.partial[r])))].sort().map(key => {
+    const [start, end] = key.split('|')
+    const rows = order.partial.filter(r => tables.partial[r][key] != null)
+    return { start, end, fixedText: ['\t' + label(end), ...rows.map(r => `${r}\t${fmt(tables.partial[r][key])}`)].join('\n'), readOpts }
+  })
+  // Split into quarters, so the preview has a quarterly table to put them in.
+  if (spans.length && !out.some(t => t.type === 'quarterly')) {
+    out.splice(out.findIndex(t => t.type === 'income') + 1, 0, { id: 'xbrl-quarterly', sheet: 'XBRL', title: TITLES.quarterly, basis,
+      unit: 'crore', unitText: 'Converted from rupees to ₹ crore', type: 'quarterly', fixedText: '', readOpts })
   }
   // What the filing has that the app's tables don't hold, said on the preview.
   const left = [
@@ -250,5 +264,5 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
   // The latest period the filing reports — a later filing's comparatives
   // carry restatements, so the later vintage wins (pasteParser figureWins).
   const vintage = Object.values(ctx).map(c => c.date).sort().pop() || null
-  return { source: 'xbrl', company, basis, fileName, tables: out, ignored: 0, note, vintage }
+  return { source: 'xbrl', company, basis, fileName, tables: out, ignored: 0, note, vintage, spans }
 }
