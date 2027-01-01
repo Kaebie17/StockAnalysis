@@ -21,9 +21,9 @@
 // choice over an unverified production import. KEEP IN SYNC WITH
 // src/engine/businessProfileEnums.js IF EITHER CHANGES.
 
-import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor } from './_lib.js'
+import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor, liveModel } from './_lib.js'
 
-const DEFAULT_MODEL = 'gemini-2.5-flash'
+const DEFAULT_MODEL = 'gemini-3.8-flash'
 const MIN_SUMMARY_WORDS = 40   // below this, fall back to grounded search instead of classifying thin/absent text
 
 const BUSINESS_MODELS = ['CONTRACT_MANUFACTURER', 'ODM', 'BRANDED_MANUFACTURER', 'COMPONENT_SUPPLIER',
@@ -77,7 +77,7 @@ export default async function handler(req, res) {
     return res.status(200).json({ businessModel: null, error: 'no_key', detail: 'No API key configured.' })
   }
 
-  const MODEL = body.model || DEFAULT_MODEL
+  const MODEL = liveModel(body.model, DEFAULT_MODEL)
   const summaryWords = String(businessSummary || '').trim().split(/\s+/).filter(Boolean).length
   const useGrounding = summaryWords < MIN_SUMMARY_WORDS
 

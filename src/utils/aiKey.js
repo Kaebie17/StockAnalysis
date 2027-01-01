@@ -28,10 +28,16 @@ export function isKeyRemembered() {
 
 // Gemini model used by every AI call (verdict, rate, ERP, peers, classification).
 const M = 'sa_gemini_model'
-export const DEFAULT_AI_MODEL = 'gemini-2.5-flash'
+export const DEFAULT_AI_MODEL = 'gemini-3.8-flash'
+// Shut down by Google (2.5 Flash/Pro on 1 Dec 2026, 2.0 on 1 Jun 2026): a
+// saved one of these is ignored for the current default.
+const RETIRED = /^gemini-(2\.0-|2\.5-flash$|2\.5-pro$|1\.)/
 
 export function getAiModel() {
-  try { return localStorage.getItem(M) || DEFAULT_AI_MODEL } catch { return DEFAULT_AI_MODEL }
+  try {
+    const m = localStorage.getItem(M)
+    return m && !RETIRED.test(m) ? m : DEFAULT_AI_MODEL
+  } catch { return DEFAULT_AI_MODEL }
 }
 export function setAiModel(v) {
   try { v && v.trim() ? localStorage.setItem(M, v.trim()) : localStorage.removeItem(M) } catch {}

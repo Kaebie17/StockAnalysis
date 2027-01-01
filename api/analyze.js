@@ -6,9 +6,9 @@
 // Returns { text: null } on any failure so the client falls back to the
 // built-in boilerplate.
 
-import { checkOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor } from './_lib.js'
+import { checkOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor, liveModel } from './_lib.js'
 
-const DEFAULT_MODEL = 'gemini-2.5-flash'   // current stable; fallback if not provided by client
+const DEFAULT_MODEL = 'gemini-3.8-flash'   // current stable; fallback if not provided by client
 
 const SYSTEM = `As a professional equity analyst, write a brief, balanced verdict in plain language based strictly on the figures provided. The user can see every figure you are given, so reason ACROSS them rather than restating any one.
 
@@ -146,18 +146,18 @@ export default async function handler(req, res) {
     if (!checkOrigin(req, res)) return
     if (!rateLimit(req, res, { max: 20, windowMs: 60_000, keyPrefix: 'placeLines' })) return
     if (!req.body?.userKey) { res.status(200).json({ placements: null, error: 'no_key' }); return }
-    return placeLines(req, res, req.body.userKey, req.body?.model || DEFAULT_MODEL)
+    return placeLines(req, res, req.body.userKey, liveModel(req.body?.model, DEFAULT_MODEL))
   }
   if (req.body?.task === 'readDoc') {
     if (!checkOrigin(req, res)) return
     if (!rateLimit(req, res, { max: 10, windowMs: 60_000, keyPrefix: 'readDoc' })) return
     if (!req.body?.userKey) { res.status(200).json({ result: null, error: 'no_key' }); return }
-    return readDoc(req, res, req.body.userKey, req.body?.model || DEFAULT_MODEL)
+    return readDoc(req, res, req.body.userKey, liveModel(req.body?.model, DEFAULT_MODEL))
   }
   // BYOK, strictly — no server-owned key fallback. Never logged.
   const key = req.body?.userKey
   const summary = req.body?.summary
-  const MODEL = req.body?.model || DEFAULT_MODEL
+  const MODEL = liveModel(req.body?.model, DEFAULT_MODEL)
 
   // A user-supplied key only ever spends the user's own quota, so the softer
   // check (never blocks a missing Origin) is enough here — there's no

@@ -16,9 +16,9 @@
 //      stale-but-real rate is better than an invented one, and the client shows
 //      how old it is.
 
-import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor } from './_lib.js'
+import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor, liveModel } from './_lib.js'
 
-const DEFAULT_MODEL = 'gemini-2.5-flash'
+const DEFAULT_MODEL = 'gemini-3.8-flash'
 
 // Plausible bands by market. A rate outside these is rejected regardless of how
 // confidently it is stated.
@@ -95,7 +95,7 @@ export default async function handler(req, res) {
           note: 'No API key configured, so the risk-free rate cannot be fetched.' })
   }
 
-  const MODEL = q.model || DEFAULT_MODEL
+  const MODEL = liveModel(q.model, DEFAULT_MODEL)
 
   try {
     const r = await fetch(

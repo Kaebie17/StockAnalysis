@@ -110,7 +110,15 @@ function geminiErrorDetail(data, status) {
 function thinkingConfigFor(model, maxOutputTokens) {
   return /gemini-2\.5/.test(String(model))
     ? { maxOutputTokens, thinkingConfig: { thinkingBudget: 0 } }
-    : { maxOutputTokens: Math.max(maxOutputTokens, 4096) }
+    // Gemini 3 models think by default, and thinking counts against this
+    // cap — room enough that the answer isn't cut off behind it.
+    : { maxOutputTokens: Math.max(maxOutputTokens * 4, 16384) }
 }
 
-module.exports = { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor, ALLOWED_ORIGINS }
+// The model a request asked for, unless Google has shut it down (2.5 Flash/Pro
+// on 1 Dec 2026, 2.0 on 1 Jun 2026) — then the endpoint's default.
+function liveModel(m, fallback) {
+  return m && !/^gemini-(2\.0-|2\.5-flash$|2\.5-pro$|1\.)/.test(String(m)) ? m : fallback
+}
+
+module.exports = { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor, liveModel, ALLOWED_ORIGINS }
