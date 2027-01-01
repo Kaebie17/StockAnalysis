@@ -123,9 +123,8 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
     if (inst) { ctx[m[1]] = { kind: 'instant', date: inst.trim() }; continue }
     if (!start || !end) continue
     const days = (Date.parse(end) - Date.parse(start)) / 864e5
-    const kind = days > 350 && days < 380 ? 'annual' : days > 85 && days < 95 ? 'quarter' : null
-    if (kind) ctx[m[1]] = { kind, date: end.trim() }
-    else if (days > 95 && days < 350) partial.add(`${label(start.trim().slice(0, 7) + '-01')} – ${label(end.trim())}`)
+    const kind = days > 350 && days < 380 ? 'annual' : days > 85 && days < 95 ? 'quarter' : days > 95 && days < 350 ? 'partial' : null
+    if (kind) ctx[m[1]] = { kind, date: end.trim(), start: start.trim() }
   }
 
   const text = (tag) => unescape(xml.match(new RegExp(`<[\\w-]+:${tag}\\b[^>]*>([^<]*)<`))?.[1] || '') || null
@@ -144,11 +143,32 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
     const perShare = PER_SHARE.test(tag)
     if (!perShare && !/^INR$/i.test(unit)) continue                  // shares, percentages, other currencies
     if (perShare && !BASIC_EPS.test(tag)) continue
-    const type = c.kind === 'instant' ? 'balance' : c.kind === 'quarter' ? 'quarterly' : CASH_FLOW.test(tag) ? 'cashflow' : 'income'
+    const type = c.kind === 'instant' ? 'balance' : c.kind === 'quarter' ? 'quarterly' : c.kind === 'partial' ? 'partial' : CASH_FLOW.test(tag) ? 'cashflow' : 'income'
     if (!facts.has(tag)) facts.set(tag, {})
     const byType = facts.get(tag)
-    ;(byType[type] ||= {})[c.date] = perShare ? n : n / 1e7           // ₹ crore, as Screener shows
+    ;(byType[type] ||= {})[c.kind === 'partial' ? `${c.start}|${c.date}` : c.date] = perShare ? n : n / 1e7   // ₹ crore, as Screener shows
   }
+  // Half-year / nine-month figures: the earlier part of the year is the
+  // cumulative figure less this quarter (Apr–Sep less Jul–Sep = Apr–Jun).
+  // When that earlier part is one quarter it goes in as that quarter, as this
+  // later filing states it; longer remainders and cash flow aren't kept.
+  const quarterStarts = Object.fromEntries(Object.values(ctx).filter(c => c.kind === 'quarter').map(c => [c.date, c.start]))
+  const derived = new Set()
+  for (const c of Object.values(ctx).filter(c => c.kind === 'partial')) {
+    const qStart = quarterStarts[c.date]
+    const rest = qStart && (Date.parse(qStart) - Date.parse(c.start)) / 864e5
+    const span = `${label(c.start.slice(0, 7) + '-01')} – ${label(c.date)}`
+    if (!(rest > 85 && rest < 95)) { partial.add(`the ${span} figures`); continue }
+    const qEnd = new Date(Date.parse(qStart) - 864e5).toISOString().slice(0, 10)
+    for (const [tag, byType] of facts) {
+      const cum = byType.partial?.[`${c.start}|${c.date}`], q = byType.quarterly?.[c.date]
+      if (cum == null || q == null || CASH_FLOW.test(tag)) continue
+      ;(byType.quarterly[qEnd] ??= Math.round((cum - q) * 1e4) / 1e4)
+      derived.add(`the ${label(qEnd)} quarter (${span} less ${label(c.date)})`)
+    }
+    partial.add(`the ${span} cash flow`)
+  }
+  for (const byType of facts.values()) delete byType.partial
 
   // type → label → { date → value }
   const tables = { income: {}, quarterly: {}, balance: {}, cashflow: {} }
@@ -218,11 +238,12 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
   // What the filing has that the app's tables don't hold, said on the preview.
   const left = [
     interim.size && `the balance sheet at ${[...interim].join(', ')}`,
-    partial.size && `the ${[...partial].join(', ')} figures (P&L and cash flow)`,
+    partial.size && [...partial].join(', '),
   ].filter(Boolean)
-  const note = left.length
-    ? `Not imported: ${left.join(' and ')}. The app keeps the balance sheet and cash flow by financial year and the P&L by year and quarter.`
-    : null
+  const note = [
+    derived.size && `Worked out: ${[...derived].join(', ')}.`,
+    left.length && `Not imported: ${left.join(' and ')}. The app keeps the balance sheet and cash flow by financial year and the P&L by year and quarter.`,
+  ].filter(Boolean).join(' ') || null
   // Related-party transactions (results / integrated filings list them one by one).
   const rpt = readRpt(xml)
   if (rpt) out.push({ id: 'xbrl-rpt', kind: 'rpt', sheet: 'XBRL', title: `Related-party transactions${rpt.asOf ? ` · ${rpt.asOf}` : ''}`, rpt })
