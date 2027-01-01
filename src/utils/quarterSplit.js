@@ -1,13 +1,13 @@
 /**
- * src/utils/quarterSplit.js — single quarters worked out from a filing's
- * half-year, nine-month or full-year figures, less the quarters known for the
- * rest of that span: the filing's own first, then the app's.
+ * src/utils/quarterSplit.js — a quarter worked out from a filing's
+ * year-to-date figure (Apr–Dec, Apr–Mar) less the other quarters of that
+ * span, all from NSE/BSE filings: this file's quarter and quarters the app
+ * holds from earlier filings. Screener figures are never used.
  *
- * A quarter is worked out only when it's the one quarter of the span the app
- * lacks. Quarters already held are never reworked from a total: one total
- * can't say which quarter a restatement belongs to.
+ * Worked out only when exactly one quarter of the span has no filing figure;
+ * it then replaces whatever the app has there (Screener's, or nothing).
  */
-import { SKIP_SCALE, quarterMeta } from './pasteParser.js'
+import { isReportedCell, SKIP_SCALE, quarterMeta } from './pasteParser.js'
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 export const quarterLabel = d => `${MON[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}`
@@ -57,7 +57,7 @@ export function splitQuarters(q, spans, stored) {
     const cell = (y, key, unscaled) => {
       const c = stored(y)?.[key]
       const v = c && typeof c === 'object' ? c.value : c
-      if (v == null || typeof v !== 'number') return null
+      if (v == null || typeof v !== 'number' || !isReportedCell(c) || c.src !== 'filing') return null   // filings only
       return { v: unscaled ? v : v / scale }
     }
     const cum = (parsed.rows || [])[0] || {}
@@ -75,8 +75,8 @@ export function splitQuarters(q, spans, stored) {
         y => (mine?.values[y] != null ? { v: mine.values[y] } : cell(y, l.key, l.unscaled)),
         (y, v) => { if (!mine) lineItems.push(mine = { ...l, values: {} }); mine.values[y] = v })
     }
-    if (made.size) notes.push(`Worked out: the ${[...made].join(', ')} quarter${made.size > 1 ? 's' : ''} (${span} less the other quarters).`)
-    else if (stuck.size) notes.push(`The ${span} figures can't be split into quarters: the app lacks ${covered.filter(y => stuck.has(y)).join(', ')} — add all but one and import again.`)
+    if (made.size) notes.push(`Worked out: the ${[...made].join(', ')} quarter${made.size > 1 ? 's' : ''} (${span} less the other quarters' filings).`)
+    else if (stuck.size) notes.push(`The ${span} figures aren't split into quarters: no NSE/BSE filing in the app for ${covered.filter(y => stuck.has(y)).join(', ')}. Upload those quarters' results files; each gives its own quarter.`)
   }
   rows.sort((a, b) => Date.parse(`1 ${a.year}`) - Date.parse(`1 ${b.year}`))
   return { rows, lineItems, notes }
