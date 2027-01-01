@@ -248,6 +248,36 @@ export async function getCached(ticker) {
   })
 }
 
+/**
+ * A company is saved under its exchange symbol (SBICARD.NS) — what the Screener
+ * bookmark opens — not under whatever was typed (SBICARD). Carries a bare-name
+ * company's saved data over once: the financials record (the newer of the two
+ * when both exist), and guidance, revisions, estimates, positions, the AI
+ * verdict, exit plan, snapshot and swap state where the symbol has none. The
+ * bare-name records are left in place, unused.
+ */
+export async function adoptTickerKey(bare, resolved) {
+  bare = bare.toUpperCase(); resolved = resolved.toUpperCase()
+  if (!bare || bare === resolved) return
+  const flag = `sa_adopted_${bare}`
+  try { if (localStorage.getItem(flag) === resolved) return } catch {}
+  try {
+    const b = await txGet('financials', bare), r = await txGet('financials', resolved)
+    if (b && (!r || (b.timestamp ?? 0) > (r.timestamp ?? 0))) await txPut('financials', { ...b, key: resolved })
+    for (const store of ['guidance', 'aiVerdicts', 'exitPlans', 'tickerSnapshots', 'swapStates']) {
+      const rb = await txGet(store, bare).catch(() => null)
+      if (rb && !(await txGet(store, resolved).catch(() => null))) await txPut(store, { ...rb, ticker: resolved })
+    }
+    for (const store of ['revisions', 'estimates', 'positions']) {
+      const all = await txGetAll(store).catch(() => [])
+      const hasOwn = all.some(x => String(x.ticker || '').toUpperCase() === resolved)
+      if (hasOwn) continue
+      for (const x of all) if (String(x.ticker || '').toUpperCase() === bare) await txPut(store, { ...x, ticker: resolved })
+    }
+    try { localStorage.setItem(flag, resolved) } catch {}
+  } catch (e) { console.warn('[db] could not carry saved data over to', resolved, e) }
+}
+
 export async function setCached(ticker, data) {
   try {
     const serialized = JSON.stringify(data)

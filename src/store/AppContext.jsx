@@ -15,7 +15,8 @@ import { applySections, onRepoChange } from '../engine/sections.js'
 import { scoreQuality } from '../engine/quality.js'
 import { detectStage, detectSectorType } from '../engine/stage.js'
 import { runMarketExpectation } from '../engine/marketExpectation.js'
-import { getCached, setCached, deleteCached, clearAllCached, saveGuidance, loadGuidance, getClassification, onLiveInputChange, loadLineRepo, migrateAliasOverrides } from '../utils/db.js'
+import { getCached, setCached, deleteCached, clearAllCached, saveGuidance, loadGuidance, getClassification, onLiveInputChange, loadLineRepo, migrateAliasOverrides, adoptTickerKey } from '../utils/db.js'
+import { resolveTicker } from '../api/yahoo.js'
 import { queuePush } from '../sync/sync.js'
 import { useSync } from '../sync/SyncProvider.jsx'
 import { listRevisions } from '../utils/db.js'
@@ -940,7 +941,16 @@ export function AppProvider({ children }) {
   
   const load = useCallback(async (rawTicker) => {
     if (!rawTicker?.trim()) return
-    const ticker = rawTicker.trim().toUpperCase()
+    let ticker = rawTicker.trim().toUpperCase()
+    // One name per company: the exchange symbol (SBICARD → SBICARD.NS), the
+    // one the Screener bookmark opens, so typed and bookmarked opens share
+    // the same saved data. A bare name's older saved data is carried over.
+    if (!ticker.includes('.')) {
+      try {
+        const resolved = String(await resolveTicker(ticker)).toUpperCase()
+        if (resolved && resolved !== ticker) { await adoptTickerKey(ticker, resolved); ticker = resolved }
+      } catch { /* unresolved — open as typed */ }
+    }
     dispatch({ type: 'FETCH_START', ticker, query: rawTicker.trim() })
 
     try {
