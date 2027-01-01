@@ -54,7 +54,7 @@ export default function WorkbookImport({
 
   const included = tables.filter(t => !t.kind && settings[t.id].type !== 'skip' && (parsed[t.id]?.matchedCount > 0 || parsed[t.id]?.lineItems?.length > 0))
   // Shareholding and related-party pages: imported or not, each on its own.
-  const extras = tables.filter(t => t.kind && settings[t.id].type !== 'skip')
+  const extras = tables.filter(t => t.kind && settings[t.id].type !== 'skip' && !undated(t))
   const applyCount = included.length + extras.length
   const dupes = Object.entries(included.reduce((acc, t) => ({ ...acc, [settings[t.id].type]: (acc[settings[t.id].type] || 0) + 1 }), {}))
     .filter(([, n]) => n > 1).map(([type]) => TYPES[type])
@@ -120,7 +120,7 @@ export default function WorkbookImport({
                   className="w-full text-left rounded-lg bg-navy-800/40 hover:bg-navy-800 px-3 py-2 text-xs flex items-center gap-2">
                   <span className={on ? 'text-bull' : 'text-slate-600'}>{on ? '✓' : '—'}</span>
                   <span className="flex-1 min-w-0 truncate text-slate-300">{t.sheet} · {t.title}</span>
-                  <span className="text-slate-400 shrink-0">{on ? (t.kind === 'rpt' ? rptSummary(t.rpt) : holdingsSummary(t)) : 'not imported'}</span>
+                  <span className="text-slate-400 shrink-0">{!on ? 'not imported' : undated(t) ? "date unreadable — won't be saved" : t.kind === 'rpt' ? rptSummary(t.rpt) : holdingsSummary(t)}</span>
                 </button>
               )
             }
@@ -186,7 +186,12 @@ export default function WorkbookImport({
         </label>
         {s.type === 'skip'
           ? <p className="text-xs text-slate-500">Not imported.</p>
-          : t.kind === 'rpt' ? <RptPreview r={t.rpt} /> : <HoldingsPreview t={t} />}
+          : <>
+              {undated(t) && <p className="text-xs rounded-lg border border-bear/40 bg-bear/10 px-2.5 py-1.5 text-bear">
+                The filing's date couldn't be read, so this can't be placed in a quarter and won't be saved. Send the file to have the reader fixed.
+              </p>}
+              {t.kind === 'rpt' ? <RptPreview r={t.rpt} /> : <HoldingsPreview t={t} />}
+            </>}
         {nav}
       </div>
     )
@@ -291,6 +296,9 @@ export default function WorkbookImport({
     </div>
   )
 }
+
+// A filing page whose date couldn't be read: nothing to file it under.
+const undated = t => (t.shp && !t.shp.asOf) || (t.rpt && !t.rpt.asOf)
 
 function holdingsSummary(t) {
   if (t.shp) return [t.shp.promoterPct != null && `promoters ${t.shp.promoterPct}%`, t.shp.pledgePct != null && `pledge ${t.shp.pledgePct}%`].filter(Boolean).join(' · ') || 'shareholding'

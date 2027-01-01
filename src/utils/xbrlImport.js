@@ -96,6 +96,7 @@ const humanize = tag => tag.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-
 const unescape = s => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim()
 
 import { readRpt } from './rptImport.js'
+import { toIsoDate } from './xbrlDate.js'
 
 export function isXbrl(text) {
   return /<(?:xbrli:)?xbrl[\s>]/.test(String(text).slice(0, 5000))
@@ -108,7 +109,8 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
   // is dated like the quarter).
   const stated = {}
   for (const m of xml.matchAll(/<[\w-]+:DateOf(Start|End)OfReportingPeriod\b[^>]*contextRef="([^"]+)"[^>]*>([^<]+)</g)) {
-    (stated[m[2]] ||= {})[m[1]] = m[3].trim()
+    const d = toIsoDate(m[3])                                       // written however the filer's software writes it
+    if (d) (stated[m[2]] ||= {})[m[1]] = d
   }
   const ctx = {}
   const partial = new Set()                                         // half-year / nine-month periods
@@ -183,7 +185,7 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
   }
 
   // The company's year end (Mar 31 unless the filing says otherwise).
-  const fyEnd = (xml.match(/<[\w-]+:DateOfEndOfFinancialYear\b[^>]*>(\d{4}-\d{2}-\d{2})</)?.[1] || '0000-03-31').slice(5)
+  const fyEnd = (toIsoDate(xml.match(/<[\w-]+:DateOfEndOfFinancialYear\b[^>]*>([^<]+)</)?.[1]) || '0000-03-31').slice(5)
   const interim = new Set()
   const TITLES = { income: 'Profit & Loss', quarterly: 'Quarterly results', balance: 'Balance Sheet', cashflow: 'Cash Flow' }
   const out = []

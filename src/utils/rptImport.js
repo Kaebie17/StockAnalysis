@@ -18,8 +18,8 @@
  * revenue and net worth for the same period give the percentages.
  */
 
-const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-const label = d => `${MON[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}`
+import { toIsoDate, contextDate, monthLabel } from './xbrlDate.js'
+
 const unescape = s => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim()
 
 // Which way the money moves, from the transaction's type, description and counterparty.
@@ -68,7 +68,8 @@ export function readRpt(xml) {
     const m = text.match(new RegExp(`<[\\w-]+:${tag}\\b[^>]*contextRef="${ctxId}"[^>]*>([^<]+)<`))
     return m ? Number(m[1]) / 1e7 : null
   }
-  const end = text.match(/<[\w-]+:DateOfEndOfReportingPeriod\b[^>]*contextRef="OneD"[^>]*>([^<]+)</)?.[1]
+  // The quarter: the filing's stated period end, else its quarter context's end.
+  const end = toIsoDate(text.match(/<[\w-]+:DateOfEndOfReportingPeriod\b[^>]*contextRef="OneD"[^>]*>([^<]+)</)?.[1]) || contextDate(text, 'OneD')
   const revenue = one('RevenueFromOperations', 'OneD')
   const netWorth = one('Equity', 'OneI') ?? one('EquityAttributableToOwnersOfParent', 'OneI')
 
@@ -82,7 +83,7 @@ export function readRpt(xml) {
   }
   const pct = (v, of) => (of > 0 ? Math.round((v / of) * 10000) / 100 : null)
   return {
-    asOf: end ? label(end) : null, revenue, netWorth, rows: list, totals,
+    asOf: monthLabel(end), revenue, netWorth, rows: list, totals,
     tradePct: pct(totals.trade.amount, revenue),
     royaltyPct: pct(totals.royalty.amount, revenue),
     // What the group owes at period end, or what was lent during it if no balance is given.

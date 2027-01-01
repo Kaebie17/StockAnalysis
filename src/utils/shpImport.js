@@ -8,8 +8,9 @@
  * declaration says no promoter shares are pledged gives 0%.
  */
 
+import { toIsoDate, contextDate, monthLabel } from './xbrlDate.js'
+
 const PROMOTER_CTX = /^ShareholdingOfPromoterAndPromoterGroup_?ContextI$/i
-const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const unescape = s => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim()
 
 export function isShp(text) {
@@ -41,10 +42,10 @@ export function readShp(text) {
   const all = facts(text)
   if (!all.length) return null
   const one = tag => all.find(f => f.tag === tag)?.raw || null
-  // Filed as 30-09-2026 or 2026-09-30; else the filing's own instant.
-  const raw = one('DateOfReport') || text.match(/<(?:xbrli:)?instant>(\d{4}-\d{2}-\d{2})</)?.[1] || ''
-  const iso = raw.match(/(\d{4})-(\d{1,2})-(\d{1,2})/), dmy = raw.match(/(\d{1,2})-(\d{1,2})-(\d{4})/)
-  const asOf = iso ? `${MON[Number(iso[2]) - 1]} ${iso[1]}` : dmy ? `${MON[Number(dmy[2]) - 1]} ${dmy[3]}` : null
+  // The date the holdings are as of: the promoter figures' own context (fixed
+  // format by the XBRL rules), else the filing's DateOfReport however written.
+  const promCtx = all.find(f => PROMOTER_CTX.test(f.ctx || ''))?.ctx
+  const asOf = monthLabel((promCtx && contextDate(text, promCtx)) || contextDate(text, 'MainI') || toIsoDate(one('DateOfReport')))
 
   const prom = all.filter(f => PROMOTER_CTX.test(f.ctx || ''))
   const val = test => { const f = prom.find(x => test(x.tag) && num(x) != null); return f ? num(f) : null }
