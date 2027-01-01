@@ -298,6 +298,8 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
         {!applied && workbook ? (
           <WorkbookImport workbook={workbook} isInr={pasteScale(currency, ticker) === 1e7}
             existingVal={existingVal} existingIsPasted={existingIsPasted}
+            existingRow={(t, y) => existingHistoryFor(t).find(r => r.year === y)}
+            existingLines={t => (appState?.data?.customFields || []).filter(f => f.line && f.table === t)}
             onCancel={() => setWorkbook(null)}
             onApply={(items, replace, extras = []) => {
               for (const it of items) onApplyAll(it.type, it.rows, { overwrite: replace, lines: it.lines })

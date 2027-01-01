@@ -1,9 +1,9 @@
 import React, { useState } from 'react'
 import { tagPastedRows, SKIP_SCALE } from '../../utils/pasteParser.js'
-import { readTable, tagLineItems, itemsFromLines } from '../../engine/sections.js'
+import { readTable, tagLineItems, itemsFromLines, sectionLabel, OTHER } from '../../engine/sections.js'
+import { isReportedCell } from '../../utils/pasteParser.js'
 import { tableToText, UNITS, TYPES } from '../../utils/workbookImport.js'
 import { METRICS } from '../../engine/metrics.js'
-import LineSummary from './LineSummary.jsx'
 
 // Row keys that say which period a row is, not a figure.
 const PERIOD_KEYS = new Set(['year', 'period', 'quarterIndex', 'fiscalYear', 'fiscalYearFull', 'assumedIndianFY'])
@@ -17,7 +17,7 @@ const CHECK_FIELD = { income: 'revenue', balance: 'totalAssets', cashflow: 'oper
  * figures are a power of ten away from what the app already has.
  */
 export default function WorkbookImport({
-  workbook, isInr, existingVal, existingIsPasted, onApply, onCancel,
+  workbook, isInr, existingVal, existingIsPasted, existingRow, existingLines, onApply, onCancel,
 }) {
   const { tables } = workbook
   const [page, setPage] = useState(0)                 // tables.length = review page
@@ -133,7 +133,7 @@ export default function WorkbookImport({
                   {t.sheet}{t.title ? ` · ${t.title}` : ''}{t.basis ? ` · ${t.basis}` : ''}
                 </span>
                 <span className="text-slate-400 shrink-0">
-                  {on ? `${TYPES[s.type]} · ${r.matchedCount} items + ${r.lineItems?.length || 0} lines · ${UNITS[s.unit].label}` : "not imported"}
+                  {on ? `${TYPES[s.type]} · ${planSummary(planTable(s.type, r, mode, existingRow, existingLines))}` : "not imported"}
                 </span>
               </button>
             )
@@ -246,52 +246,11 @@ export default function WorkbookImport({
       )}
       {r?.warnings?.length > 0 && <p className="text-[11px] text-neutral">{r.warnings.join(' ')}</p>}
 
-      {r && s.type !== 'skip' && <LineSummary lineItems={r.lineItems} />}
-
       {s.type === 'skip' ? (
         <p className="text-xs text-slate-500">Not imported. {t.rows ? `${t.rows.length} rows in this table.` : ''}</p>
-      ) : !fields.length ? (
-        <p className="text-xs text-neutral">No rows in this table are one of the app's items{r?.lineItems?.length ? ' — its lines are listed above and are kept as their own rows' : ''}.</p>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-max min-w-full text-xs">
-            <thead><tr className="border-b border-navy-700">
-              <th className="text-left py-1 text-slate-500 sticky left-0 bg-navy-900 pr-2 min-w-[11rem]">Field ({display.label})</th>
-              {prow.map(row => <th key={row.year} className="text-right py-1 text-slate-500 px-2 whitespace-nowrap">{row.year}</th>)}
-            </tr></thead>
-            <tbody>
-              {fields.map(f => (
-                <tr key={f} className="border-b border-navy-800/50">
-                  <td className="py-1 text-slate-300 sticky left-0 bg-navy-900 pr-2">
-                    {METRICS[f]?.label || f}
-                    {r.fromLines?.has(f) && <span className="text-[10px] text-slate-500"> · from its lines</span>}
-                  </td>
-                  {prow.map((row, i) => {
-                    const v = shown(row[f])
-                    const abs = v == null ? null : (SKIP_SCALE.has(f) ? v : v * r.scale)
-                    const ex = existingVal(s.type, row.year, f)
-                    // Same figure the app already has (to rounding): nothing changes.
-                    const same = ex != null && abs != null && Math.abs(ex - abs) <= Math.max(Math.abs(ex) * 0.005, SKIP_SCALE.has(f) ? 0.01 : display.value * 0.5)
-                    const kept = !same && ex != null && mode !== 'replace' && existingIsPasted(s.type, row.year, f)
-                    const replacing = !same && ex != null && !kept && abs != null
-                    const out = abs == null ? null : (SKIP_SCALE.has(f) ? abs : abs / display.value)
-                    return (
-                      <td key={i} className="text-right py-1 px-2 font-mono whitespace-nowrap"
-                        title={ex != null ? `App has ${(SKIP_SCALE.has(f) ? ex : ex / display.value).toLocaleString('en-IN', { maximumFractionDigits: 2 })}${kept ? ' (from an earlier paste — kept under Gap fill)' : ''}` : ''}>
-                        {out == null ? <span className="text-slate-600">—</span>
-                          : <span className={same ? 'text-slate-400' : kept ? 'text-slate-600 line-through' : replacing ? 'text-accent' : 'text-white'}>
-                              {out.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-                            </span>}
-                      </td>
-                    )
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <p className="text-[10px] text-slate-600 mt-1">White = new · grey = same as the app has · accent = replaces a different value · struck through = not imported, Gap fill keeps the app's figure (hover to see it).</p>
-        </div>
-      )}
+      ) : r ? (
+        <PlanView plan={planTable(s.type, r, mode, existingRow, existingLines)} display={display} mode={mode} />
+      ) : null}
       {nav}
     </div>
   )
@@ -388,6 +347,114 @@ function RptPreview({ r }) {
         </div>
       ))}
       <p className="text-[10px] text-slate-600">₹ Cr: during the period · balance at period end. It feeds the related-party check in Quality &amp; Moat.</p>
+    </div>
+  )
+}
+
+// ── What Apply will do, figure by figure — the same rules as the merge
+// (AppContext MERGE_PASTED): Gap fill keeps a reported figure and a year's
+// existing breakdown; Replace takes the file's. Only changes are listed.
+const near = (a, b, f) => Math.abs(a - b) <= Math.max(Math.abs(a) * 0.005, SKIP_SCALE.has(f) ? 0.01 : 5e6)
+
+export function planTable(type, r, mode, existingRow, existingLines) {
+  const replace = mode === 'replace'
+  const plan = { changes: [], same: 0, kept: [], aside: 0, unused: [], lineCount: 0 }
+  const scaleOf = f => (SKIP_SCALE.has(f) ? 1 : r.scale)
+  const importKeys = new Set((r.lineItems || []).map(l => l.key))
+  const prior = (existingLines?.(type) || []).filter(f => !importKeys.has(f.key) && f.section && f.section !== OTHER)
+  const built = itemsFromLines(r.lineItems)
+  const judge = (label, year, abs, cell, f) => {
+    const ex = cell?.value
+    if (ex == null && abs === 0) plan.same++                      // a filed zero where the app has nothing: no news
+    else if (ex == null) plan.changes.push({ label, year, to: abs, from: null, f })
+    else if (near(ex, abs, f)) plan.same++
+    else if (replace || !isReportedCell(cell)) plan.changes.push({ label, year, to: abs, from: ex, f })
+    else plan.kept.push({ label, year, to: abs, from: ex, f })
+  }
+  for (const row of r.rows || []) {
+    const ex = existingRow?.(type, row.year) || {}
+    for (const [f, v] of Object.entries(row)) {
+      if (PERIOD_KEYS.has(f) || v == null || typeof v !== 'number') continue
+      judge(METRICS[f]?.label || f, row.year, v * scaleOf(f), ex[f], f)
+    }
+    // Items the file builds from its lines (a lender's Expenses)
+    for (const [k, ys] of Object.entries(built)) {
+      if (row[k] != null || ys[row.year] == null) continue
+      const coveredHere = !replace && (isReportedCell(ex[k]) || prior.some(p => p.section === k && ex[p.key]?.value != null))
+      if (coveredHere) { ex[k]?.value != null && near(ex[k].value, ys[row.year] * r.scale, k) ? plan.same++ : plan.kept.push({ label: `${METRICS[k]?.label || k} (from its lines)`, year: row.year, to: ys[row.year] * r.scale, from: ex[k]?.value ?? null, f: k }) }
+      else judge(`${METRICS[k]?.label || k} (from its lines)`, row.year, ys[row.year] * r.scale, ex[k]?.status === 'fromLines' || !isReportedCell(ex[k]) ? { ...ex[k], status: 'calculated' } : ex[k], k)
+    }
+  }
+  for (const l of r.lineItems || []) {
+    plan.lineCount++
+    if (!l.section || l.section === OTHER) { plan.unused.push(l.label); continue }
+    for (const [year, v] of Object.entries(l.values || {})) {
+      if (v == null) continue
+      const ex = existingRow?.(type, year) || {}
+      const covered = !replace && ((isReportedCell(ex[l.section]) && !(r.rows || []).some(x => x.year === year && x[l.section] != null))
+        || prior.some(p => p.section === l.section && ex[p.key]?.value != null))
+      if (covered) { plan.aside++; continue }
+      judge(`${l.label} (under ${sectionLabel(l.section)})`, year, l.unscaled ? v : v * r.scale, ex[l.key], l.unscaled ? 'eps' : l.key)
+    }
+  }
+  return plan
+}
+
+function planSummary(p) {
+  return p.changes.length ? `${p.changes.length} to add or update` : 'nothing changes'
+}
+
+function PlanView({ plan, display, mode }) {
+  const [open, setOpen] = useState(null)
+  const fmt = (v, f) => (v == null ? '—' : (SKIP_SCALE.has(f) ? v : v / display.value).toLocaleString('en-IN', { maximumFractionDigits: 2 }))
+  const counts = [
+    plan.same > 0 && ['same', `${plan.same} already in the app and matching`],
+    plan.kept.length > 0 && ['kept', `${plan.kept.length} differ — the app's figure is kept (Gap fill)`],
+    plan.aside > 0 && ['aside', `${plan.aside} line figures left out — the app already has that year's breakdown`],
+    plan.unused.length > 0 && ['unused', `${plan.unused.length} lines stored, not used in calculations`],
+  ].filter(Boolean)
+  return (
+    <div className="space-y-2 text-xs">
+      <div className="text-slate-400 space-y-0.5">
+        {counts.map(([k, text]) => (
+          <div key={k}>
+            {text}
+            {(k === 'kept' || k === 'unused') && (
+              <button onClick={() => setOpen(open === k ? null : k)} className="ml-1.5 text-[11px] text-slate-500 hover:text-slate-300">{open === k ? 'hide' : 'show'}</button>
+            )}
+          </div>
+        ))}
+        {open === 'unused' && <div className="text-[11px] text-slate-500 pl-2">{plan.unused.join(' · ')}</div>}
+        {open === 'kept' && (
+          <div className="text-[11px] text-slate-500 pl-2 space-y-0.5">
+            {plan.kept.map((c, i) => <div key={i}>{c.label} {c.year}: app {fmt(c.from, c.f)}, file {fmt(c.to, c.f)}</div>)}
+            <div className="text-slate-600">Replace would take the file's figures.</div>
+          </div>
+        )}
+      </div>
+      {plan.changes.length ? (
+        <div>
+          <div className="text-slate-300 mb-1">Will be {mode === 'replace' ? 'written' : 'added or updated'} ({plan.changes.length})</div>
+          <table className="w-full text-xs">
+            <thead><tr className="border-b border-navy-700 text-slate-500">
+              <th className="text-left py-1 pr-2 font-normal">{display.label}</th>
+              <th className="text-right py-1 px-2 font-normal">Period</th>
+              <th className="text-right py-1 px-2 font-normal">App now</th>
+              <th className="text-right py-1 pl-2 font-normal">From file</th>
+            </tr></thead>
+            <tbody>
+              {plan.changes.map((c, i) => (
+                <tr key={i} className="border-b border-navy-800/50">
+                  <td className="py-1 pr-2 text-slate-300">{c.label}</td>
+                  <td className="py-1 px-2 text-right text-slate-500 whitespace-nowrap">{c.year}</td>
+                  <td className="py-1 px-2 text-right font-mono text-slate-500 whitespace-nowrap">{c.from == null ? 'none' : fmt(c.from, c.f)}</td>
+                  <td className="py-1 pl-2 text-right font-mono text-white whitespace-nowrap">{fmt(c.to, c.f)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <p className="text-slate-500">Nothing in this table changes the app's figures.</p>}
     </div>
   )
 }
