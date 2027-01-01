@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { tagPastedRows, SKIP_SCALE } from '../../utils/pasteParser.js'
 import { readTable, tagLineItems, itemsFromLines, sectionLabel, OTHER } from '../../engine/sections.js'
-import { isReportedCell, figureWins, sourceRank } from '../../utils/pasteParser.js'
+import { isReportedCell, figureWins, screenerVintages } from '../../utils/pasteParser.js'
 import { tableToText, UNITS, TYPES } from '../../utils/workbookImport.js'
 import { METRICS } from '../../engine/metrics.js'
 
@@ -60,15 +60,16 @@ export default function WorkbookImport({
     .filter(([, n]) => n > 1).map(([type]) => TYPES[type])
 
   // Where these figures come from, for the merge's source order (figureWins).
-  const origin = workbook.source === 'xbrl' ? { src: 'filing', vintage: workbook.vintage || null } : { src: 'screener' }
+  const originFor = (type, r) => workbook.source === 'xbrl' ? { src: 'filing', vintage: workbook.vintage || null }
+    : { src: 'screener', vintageByYear: screenerVintages((r?.rows || []).map(x => x.year), type) }
   const apply = () => {
     if (mode === 'replace' && !window.confirm(
       'Replace mode will overwrite every matching field with this workbook\'s values — including anything corrected by hand. This can\'t be undone. Continue?'
     )) return
     onApply(included.map(t => ({
       type: settings[t.id].type,
-      rows: tagPastedRows(parsed[t.id].rows, settings[t.id].type, { scale: parsed[t.id].scale, ...origin }),
-      lines: tagLineItems(parsed[t.id].lineItems, parsed[t.id].scale, origin),
+      rows: tagPastedRows(parsed[t.id].rows, settings[t.id].type, { scale: parsed[t.id].scale, ...originFor(settings[t.id].type, parsed[t.id]) }),
+      lines: tagLineItems(parsed[t.id].lineItems, parsed[t.id].scale, originFor(settings[t.id].type, parsed[t.id])),
     })), mode === 'replace', extras)
   }
 
@@ -135,7 +136,7 @@ export default function WorkbookImport({
                   {t.sheet}{t.title ? ` · ${t.title}` : ''}{t.basis ? ` · ${t.basis}` : ''}
                 </span>
                 <span className="text-slate-400 shrink-0">
-                  {on ? `${TYPES[s.type]} · ${planSummary(planTable(s.type, r, mode, existingRow, existingLines, origin))}` : "not imported"}
+                  {on ? `${TYPES[s.type]} · ${planSummary(planTable(s.type, r, mode, existingRow, existingLines, originFor(s.type, r)))}` : "not imported"}
                 </span>
               </button>
             )
@@ -251,7 +252,7 @@ export default function WorkbookImport({
       {s.type === 'skip' ? (
         <p className="text-xs text-slate-500">Not imported. {t.rows ? `${t.rows.length} rows in this table.` : ''}</p>
       ) : r ? (
-        <PlanView plan={planTable(s.type, r, mode, existingRow, existingLines, origin)} display={display} mode={mode} />
+        <PlanView plan={planTable(s.type, r, mode, existingRow, existingLines, originFor(s.type, r))} display={display} mode={mode} />
       ) : null}
       {nav}
     </div>
@@ -360,18 +361,26 @@ const near = (a, b, f) => Math.abs(a - b) <= Math.max(Math.abs(a) * 0.005, SKIP_
 
 export function planTable(type, r, mode, existingRow, existingLines, origin = {}) {
   const replace = mode === 'replace'
-  const inc = { status: 'pasted', ...origin }
-  const wins = cell => replace || figureWins(inc, cell)
+  const incFor = y => ({ status: 'pasted', src: origin.src, vintage: origin.vintageByYear?.[y] ?? origin.vintage ?? null })
+  let curYear = null
+  const wins = cell => replace || figureWins(incFor(curYear), cell)
   // The best-sourced figure standing for a year's item (its figure, unless
   // this file sets it, or a line under it) — same as the merge.
   const bestFor = (ex, section, setHere) => [!setHere && isReportedCell(ex[section]) ? ex[section] : null,
     ...prior.filter(p => p.section === section).map(p => ex[p.key])].filter(c => c?.value != null)
-    .sort((c1, c2) => sourceRank(c2) - sourceRank(c1) || String(c2.vintage || '').localeCompare(String(c1.vintage || '')))[0] || null
+    .reduce((best, c) => (best == null || figureWins(c, best) ? c : best), null)
   const plan = { changes: [], same: 0, kept: [], aside: 0, unused: [], lineCount: 0 }
   const scaleOf = f => (SKIP_SCALE.has(f) ? 1 : r.scale)
   const importKeys = new Set((r.lineItems || []).map(l => l.key))
   const prior = (existingLines?.(type) || []).filter(f => !importKeys.has(f.key) && f.section && f.section !== OTHER)
   const built = itemsFromLines(r.lineItems)
+  // Old pasted figures with no recorded source: dated as Screener's, as the merge does.
+  const dates = screenerVintages(existingRow?.years?.(type) || (r.rows || []).map(x => x.year), type)
+  const datedOld = (row, y) => {
+    const out = {}
+    for (const [k, c] of Object.entries(row)) out[k] = c && typeof c === 'object' && c.status === 'pasted' && !c.src && !c.vintage && dates[y] ? { ...c, src: 'screener', vintage: dates[y] } : c
+    return out
+  }
   const judge = (label, year, abs, cell, f) => {
     const ex = cell?.value
     if (ex == null && abs === 0) plan.same++                      // a filed zero where the app has nothing: no news
@@ -381,7 +390,8 @@ export function planTable(type, r, mode, existingRow, existingLines, origin = {}
     else plan.kept.push({ label, year, to: abs, from: ex, f })
   }
   for (const row of r.rows || []) {
-    const ex = existingRow?.(type, row.year) || {}
+    curYear = row.year
+    const ex = datedOld(existingRow?.(type, row.year) || {}, row.year)
     for (const [f, v] of Object.entries(row)) {
       if (PERIOD_KEYS.has(f) || v == null || typeof v !== 'number') continue
       judge(METRICS[f]?.label || f, row.year, v * scaleOf(f), ex[f], f)
@@ -400,7 +410,8 @@ export function planTable(type, r, mode, existingRow, existingLines, origin = {}
     if (!l.section || l.section === OTHER) { plan.unused.push(l.label); continue }
     for (const [year, v] of Object.entries(l.values || {})) {
       if (v == null) continue
-      const ex = existingRow?.(type, year) || {}
+      curYear = year
+      const ex = datedOld(existingRow?.(type, year) || {}, year)
       const best = bestFor(ex, l.section, (r.rows || []).some(x => x.year === year && x[l.section] != null))
       const covered = best != null && !wins(best)
       if (covered) { plan.aside++; continue }

@@ -1,6 +1,6 @@
 
 
-import { isReportedCell, figureWins, sourceRank } from '../utils/pasteParser.js'
+import { isReportedCell, figureWins, screenerVintages } from '../utils/pasteParser.js'
 import React, { createContext, useContext, useReducer, useCallback, useEffect, useRef } from 'react'
 import { fetchTicker } from '../api/orchestrator.js'
 import { normalize, applyDocFacts, migrateStoredData, migrateNormalizedTable } from '../engine/normalize.js'
@@ -167,6 +167,15 @@ export function reducer(s, a) {
         ? (s.data.reportedIncomeHistory || s.data.incomeHistory || [])
         : (s.data[histKey] || [])
       const merged = { ...Object.fromEntries(base.map(r => [r.year, { ...r }])) }
+      // Figures pasted before sources were recorded count as Screener's, dated
+      // the way Screener's are (pasteParser screenerVintages).
+      const oldDates = screenerVintages(Object.keys(merged), a.tableType)
+      for (const [y, row] of Object.entries(merged)) {
+        for (const [k, c] of Object.entries(row)) {
+          if (c && typeof c === 'object' && c.status === 'pasted' && !c.src && !c.vintage && oldDates[y]) row[k] = { ...c, src: 'screener', vintage: oldDates[y] }
+        }
+      }
+      const before = Object.fromEntries(Object.entries(merged).map(([y, r]) => [y, { ...r }]))
       for (const row of a.taggedRows) {
         if (!row.year) continue
         if (!merged[row.year]) merged[row.year] = { year: row.year }
@@ -232,7 +241,7 @@ export function reducer(s, a) {
       const existingBest = (y, section) => {
         const cells = [!setByImport(y, section) && isReportedCell(merged[y]?.[section]) ? merged[y][section] : null,
           ...priorLines.filter(f => f.section === section).map(f => merged[y]?.[f.key])].filter(c => c?.value != null)
-        return cells.sort((c1, c2) => sourceRank(c2) - sourceRank(c1) || String(c2.vintage || '').localeCompare(String(c1.vintage || '')))[0] || null
+        return cells.reduce((best, c) => (best == null || figureWins(c, best) ? c : best), null)
       }
       const incomingCell = (y, section) => (a.lines || []).find(l => l.section === section && l.values?.[y]?.value != null)?.values[y]
       const keepOld = {}                          // section → Set(year) whose existing breakdown stays
@@ -244,7 +253,14 @@ export function reducer(s, a) {
           if (a.overwrite || figureWins(incomingCell(y, section), best)) {
             for (const f of priorLines) if (f.section === section) delete merged[y][f.key]
             if (!setByImport(y, section) && merged[y][section]) delete merged[y][section]
-          } else (keepOld[section] ||= new Set()).add(y)
+          } else {
+            (keepOld[section] ||= new Set()).add(y)
+            // The existing breakdown stays, so this import's total for the item does not go in beside it.
+            if (setByImport(y, section)) {
+              if (before[y]?.[section] !== undefined) merged[y][section] = before[y][section]
+              else delete merged[y][section]
+            }
+          }
         }
       }
       for (const ln of (a.lines || [])) {
@@ -254,7 +270,8 @@ export function reducer(s, a) {
         else {
           const ex = customFields[i]
           const keepPlace = ex.placedBy === 'user'
-          customFields = customFields.map((f, j) => (j !== i ? f : { ...ex, label: def.label, context: def.context,
+          const allKept = Object.entries(values || {}).every(([y, t]) => t?.value == null || keepOld[ln.section]?.has(y))
+          customFields = customFields.map((f, j) => (j !== i ? f : allKept ? f : { ...ex, label: def.label, context: def.context,
             ...(keepPlace ? {} : { section: def.section, role: def.role, sign: def.sign, placedBy: def.placedBy, via: def.via, fixedSection: def.fixedSection }) }))
         }
         for (const [year, tagged] of Object.entries(values || {})) {

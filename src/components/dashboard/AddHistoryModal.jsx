@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { tagPastedRows, isReportedCell } from '../../utils/pasteParser.js'
+import { tagPastedRows, isReportedCell, screenerVintages } from '../../utils/pasteParser.js'
 import { readTable, tagLineItems } from '../../engine/sections.js'
 import { readFinancialWorkbook } from '../../utils/workbookImport.js'
 import WorkbookImport from './WorkbookImport.jsx'
@@ -236,7 +236,8 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
       if (tableType === 'holdings') continue
       if (result.matchedCount > 0 || result.lineItems?.length) {
         const scale = pasteScale(currency, ticker)
-        onApplyAll(tableType, tagPastedRows(result.rows, tableType, { scale, src: 'screener' }), { overwrite, lines: tagLineItems(result.lineItems, scale, { src: 'screener' }) })
+        const vintageByYear = screenerVintages(result.rows.map(x => x.year), tableType)
+        onApplyAll(tableType, tagPastedRows(result.rows, tableType, { scale, src: 'screener', vintageByYear }), { overwrite, lines: tagLineItems(result.lineItems, scale, { src: 'screener', vintageByYear }) })
       }
     }
     // Shareholding → store (promoter holding, Block-5 gate input)
@@ -298,7 +299,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
         {!applied && workbook ? (
           <WorkbookImport workbook={workbook} isInr={pasteScale(currency, ticker) === 1e7}
             existingVal={existingVal} existingIsPasted={existingIsPasted}
-            existingRow={(t, y) => existingHistoryFor(t).find(r => r.year === y)}
+            existingRow={Object.assign((t, y) => existingHistoryFor(t).find(r => r.year === y), { years: t => existingHistoryFor(t).map(r => r.year) })}
             existingLines={t => (appState?.data?.customFields || []).filter(f => f.line && f.table === t)}
             onCancel={() => setWorkbook(null)}
             onApply={(items, replace, extras = []) => {

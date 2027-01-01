@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { findMissingBaseMetrics, TABLE_INFO , expandHintsForTable } from '../../engine/dataGaps.js'
-import { tagPastedRows } from '../../utils/pasteParser.js'
+import { tagPastedRows, screenerVintages } from '../../utils/pasteParser.js'
 import { readTable, tagLineItems } from '../../engine/sections.js'
 import { useApp } from '../../store/AppContext.jsx'
 import LineSummary from './LineSummary.jsx'
@@ -101,8 +101,9 @@ export default function GapFillModal({ open, onClose, ratioResult, ticker, onApp
       `Replace mode will overwrite every matching field in this table with this paste's values — including anything manually corrected earlier. This can't be undone. Continue?`
     )) return
     const scale = pasteScale(currency, ticker)
-    const tagged = tagPastedRows(preview.rows, currentTable, { scale, src: 'screener' })
-    onApply(currentTable, tagged, { overwrite, lines: tagLineItems(preview.lineItems, scale, { src: 'screener' }) })
+    const vintageByYear = screenerVintages(preview.rows.map(x => x.year), currentTable)
+    const tagged = tagPastedRows(preview.rows, currentTable, { scale, src: 'screener', vintageByYear })
+    onApply(currentTable, tagged, { overwrite, lines: tagLineItems(preview.lineItems, scale, { src: 'screener', vintageByYear }) })
     setCompleted(prev => ({ ...prev, [currentTable]: true }))
     advance()
   }

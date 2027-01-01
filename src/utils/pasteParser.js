@@ -604,6 +604,7 @@ export function tagPastedRows(rows, tableType, opts = {}) {
   const origin = opts.src ? { src: opts.src, ...(opts.vintage ? { vintage: opts.vintage } : {}) } : {}
   return rows.map(row => {
     const tagged = {}
+    const o = opts.vintageByYear?.[row.year] ? { ...origin, vintage: opts.vintageByYear[row.year] } : origin
     for (const [key, value] of Object.entries(row)) {
       if (STRUCTURAL_FIELDS.has(key)) { tagged[key] = value; continue }
       let scaled = value != null && !SKIP_SCALE.has(key) ? value * scale : value
@@ -616,7 +617,7 @@ export function tagPastedRows(rows, tableType, opts = {}) {
       // inline (normalize.js); this is the same rule applied to a paste.
       if (scaled != null && METRICS[key]?.alwaysPositive) scaled = Math.abs(scaled)
       tagged[key] = scaled != null
-        ? { value: scaled, status: 'pasted', formula: null, ...origin }
+        ? { value: scaled, status: 'pasted', formula: null, ...o }
         : { value: null, status: 'unavailable', formula: null }
     }
     return tagged
@@ -696,12 +697,14 @@ export const REPORTED_STATUSES = new Set(['pasted', 'document', 'fromLines'])
 export const isReportedCell = cell => cell?.value != null && REPORTED_STATUSES.has(cell.status)
 
 /**
- * Which figure a merge keeps. Sources rank: your own hand edits, then
- * exchange filings (the company's own figures, filed with the regulator
- * first), then Screener (which takes its figures from those filings), then
- * anything the app fetched or worked out itself. Between two filings the
- * later filing wins for any period both report — a restated year arrives as
- * the comparative in the next filing.
+ * Which figure a merge keeps. Your own hand edits always. Otherwise the LATER
+ * version of the figure: a filing is dated by the latest period it reports
+ * (its comparatives carry restatements); a Screener figure by the filing
+ * Screener would have taken it from — a year's figure comes from the next
+ * year's annual report when the paste has that year (Screener shows the
+ * regrouped comparative), a quarter from its own results. On the same date
+ * the filing wins over Screener. The app's own fetched or calculated figures
+ * (Yahoo, derived) give way to anything reported.
  */
 export function sourceRank(cell) {
   if (!isReportedCell(cell)) return 0
@@ -711,7 +714,33 @@ export function sourceRank(cell) {
 }
 export function figureWins(incoming, existing) {
   if (existing?.value == null) return true
-  const ri = sourceRank({ ...incoming, status: incoming?.status || 'pasted' }), re = sourceRank(existing)
-  if (ri !== re) return ri > re
-  return ri === 2 && (incoming.vintage || '') > (existing.vintage || '')
+  const inc = { ...incoming, status: incoming?.status || 'pasted' }
+  const ri = sourceRank(inc), re = sourceRank(existing)
+  if (re === 3 || ri === 3) return ri === 3               // hand edits: always theirs
+  if (re === 0 || ri === 0) return ri > re                // reported beats fetched/calculated
+  const vi = inc.vintage || '', ve = existing.vintage || ''
+  if (vi !== ve) return vi > ve
+  return ri > re                                          // same date: filing over Screener
+}
+
+// Period end of a row label: '2024' (a March year) → '2024-03-31', 'Sep 2026' → '2026-09-30'.
+const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 }
+export function periodEnd(label) {
+  const s = String(label || '').trim()
+  let m = s.match(/^(\d{4})$/)
+  if (m) return `${m[1]}-03-31`
+  m = s.match(/^([a-z]{3})[a-z]*\s+(\d{4})$/i)
+  if (m && MON[m[1].toLowerCase()]) {
+    const mo = MON[m[1].toLowerCase()], y = Number(m[2])
+    const last = new Date(Date.UTC(y, mo, 0)).getUTCDate()
+    return `${y}-${String(mo).padStart(2, '0')}-${last}`
+  }
+  return null
+}
+/** Screener's date for each row of a paste: yearly rows the next year's end when present, quarters their own. */
+export function screenerVintages(years, tableType) {
+  const ends = years.map(y => ({ y, end: periodEnd(y) })).filter(x => x.end).sort((a, b) => a.end.localeCompare(b.end))
+  const out = {}
+  ends.forEach((x, i) => { out[x.y] = tableType !== 'quarterly' && ends[i + 1] ? ends[i + 1].end : x.end })
+  return out
 }

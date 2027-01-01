@@ -632,9 +632,10 @@ export function itemsFromLines(lineItems) {
 
 export function tagLineItems(lineItems, scale = 1, origin = {}) {
   const o = origin?.src ? { src: origin.src, ...(origin.vintage ? { vintage: origin.vintage } : {}) } : {}
+  const vOf = y => (origin?.vintageByYear?.[y] ? { ...o, vintage: origin.vintageByYear[y] } : o)
   return (lineItems || []).map(({ values, ...def }) => ({
     ...def,
     values: Object.fromEntries(Object.entries(values || {}).map(([y, v]) =>
-      [y, { value: def.unscaled ? v : v * scale, status: 'pasted', formula: null, ...o }])),
+      [y, { value: def.unscaled ? v : v * scale, status: 'pasted', formula: null, ...vOf(y) }])),
   }))
 }
