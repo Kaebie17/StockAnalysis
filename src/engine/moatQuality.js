@@ -98,10 +98,17 @@ export function assessMoatQuality(data, ratioResult, opts = {}) {
   const de  = activeValue(latestBal, 'de', data?.basis)?.value ?? null
   const icr = activeValue(latestInc, 'icr', data?.basis)?.value ?? null
   const fcfConv = ratioResult?.ratios?.fcfConversion?.value ?? null
+  // Lenders: return on assets, the measure of a lender's earning power that
+  // leverage can't inflate (ROE can).
+  const isLender = ['bank', 'nbfc', 'insurance'].includes(sectorType)
+  const npa = npaSignal(data)
+  const np = activeValue(latestInc, 'netProfit', data?.basis)?.value ?? null
+  const ta = latestBal?.totalAssets?.value ?? null
+  const roa = isLender && np != null && ta > 0 ? round((np / ta) * 100, 2) : null
 
-  if (!series.roce.length) flags.push('roce_series_unavailable')
-  if (gm.median == null) flags.push('gross_margin_unavailable')
-  flags.push('liquidity_unavailable')      // no current assets/liabilities in data
+  if (!series.roce.length && !isLender) flags.push('roce_series_unavailable')
+  if (gm.median == null && !isLender) flags.push('gross_margin_unavailable')
+  if (!isLender) flags.push('liquidity_unavailable')      // no current assets/liabilities in data
   flags.push('market_share_unavailable')   // not in any current source
 
   // Governance signals, each as soon as its own data is in: pledge from a
@@ -127,7 +134,7 @@ export function assessMoatQuality(data, ratioResult, opts = {}) {
   // ── QUALITY tier (your High/Medium/Low table) ───────────────────────────────
   const quality = deriveQuality({
     roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSignal, config,
-    sectorType, costOfCapital, npa: npaSignal(data),
+    sectorType, costOfCapital, npa,
   })
 
   // ── Implication (pure lookup on Moat × Quality) ─────────────────────────────
@@ -140,7 +147,7 @@ export function assessMoatQuality(data, ratioResult, opts = {}) {
     implication,
     metrics: {
       roce, grossMargin: { ...gm, derived: gmDerived, estimated: gmEstimated }, opMargin: om, netMargin: nm, roe,
-      incRoce, dilution, de, icr, fcfConv,
+      incRoce, dilution, de, icr, fcfConv, isLender, roa, npa,
       pledge, promoterTrend, rpt: rptSignal,
     },
     dataFlags: [...new Set(flags)],
@@ -402,8 +409,9 @@ function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSi
   } else if (isFinancialSector) {
     ev.push({ ok: null, text: 'Asset quality (NPA) not available — paste Screener quarterly results to bring it in' })
   }
-  // Incremental ROCE
-  if (incRoce.quality) {
+  // Incremental ROCE — not for lenders: borrowed money is their raw material,
+  // so capital employed isn't a measure of what they invest.
+  if (incRoce.quality && !isFinancialSector) {
     const improving = incRoce.quality === 'improving'
     const declining = incRoce.quality === 'declining'
     ev.push({ ok: improving ? true : declining ? false : null, text: `Incremental returns ${incRoce.quality}` })

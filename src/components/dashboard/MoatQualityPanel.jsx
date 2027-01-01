@@ -106,7 +106,19 @@ export default function MoatQualityPanel({ open, onClose }) {
         </div>
       )}
 
-      {/* Metric strip */}
+      {/* Metric strip — a lender is judged on returns and asset quality, not
+          margins, cash conversion or leverage */}
+      {metrics.isLender ? (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          <Metric label="ROE (median)" tier={TIER.DERIVED} val={pctTxt(metrics.roe.median)} sub={metrics.roe.hitRate != null ? `${metrics.roe.hitRate}% yrs` : null} />
+          <Metric label="ROA (latest)" tier={TIER.DERIVED} val={metrics.roa != null ? `${metrics.roa}%` : '—'} />
+          <Metric label="Gross NPA" tier={TIER.DERIVED} val={metrics.npa?.gross != null ? `${metrics.npa.gross}%` : '—'}
+            sub={npaMove(metrics.npa?.gross, metrics.npa?.grossYearAgo, metrics.npa?.asOf)} />
+          <Metric label="Net NPA" tier={TIER.DERIVED} val={metrics.npa?.net != null ? `${metrics.npa.net}%` : '—'}
+            sub={npaMove(metrics.npa?.net, metrics.npa?.netYearAgo, metrics.npa?.asOf)} />
+          <Metric label="Dilution" tier={TIER.DERIVED} val={metrics.dilution.trend || '—'} sub={metrics.dilution.pct != null ? `${metrics.dilution.pct > 0 ? '+' : ''}${metrics.dilution.pct}%` : null} />
+        </div>
+      ) : (
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
         <Metric label="ROCE (median)" tier={TIER.DERIVED} val={pctTxt(metrics.roce.median)} sub={metrics.roce.hitRate != null ? `${metrics.roce.hitRate}% yrs ≥ thr` : null} />
         <Metric label={metrics.grossMargin.median != null ? (metrics.grossMargin.derived ? 'Gross margin (docs)' : 'Gross margin') : 'Op. margin'}
@@ -122,6 +134,7 @@ export default function MoatQualityPanel({ open, onClose }) {
         <Metric label="Incremental ROCE" tier={TIER.DERIVED} val={metrics.incRoce.quality || '—'} />
         <Metric label="Dilution" tier={TIER.DERIVED} val={metrics.dilution.trend || '—'} sub={metrics.dilution.pct != null ? `${metrics.dilution.pct > 0 ? '+' : ''}${metrics.dilution.pct}%` : null} />
       </div>
+      )}
 
       {/* Captured qualitative context from documents / notes (context only — does
           not move the tiers; pledge/RPT below do, once the gate is unlocked). */}
@@ -216,6 +229,13 @@ function HighlightRow({ label, value, badge, extra }) {
       </span>
     </div>
   )
+}
+
+// "▼0.52 pts in a year · Sep 2026"
+function npaMove(now, yearAgo, asOf) {
+  if (now == null) return null
+  const d = yearAgo != null ? Math.round((now - yearAgo) * 100) / 100 : null
+  return [d != null && `${d > 0 ? '▲' : d < 0 ? '▼' : ''}${Math.abs(d)} pts in a year`, asOf].filter(Boolean).join(' · ')
 }
 
 function Metric({ label, val, sub, tier, method }) {
