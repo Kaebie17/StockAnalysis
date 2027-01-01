@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useSyncExternalStore } from 'react'
 import { useApp } from '../../store/AppContext.jsx'
+import { HoldingsTab, RptTab } from './OwnershipTabs.jsx'
+import { removeTrendRow } from '../../engine/reconcileDocs.js'
 import { METRICS, TABLE_SHAPE } from '../../engine/metrics.js'
 import { SKIP_SCALE, parseRestatementRows } from '../../utils/pasteParser.js'
 import { parseExcerpt, proposalToEdit } from '../../engine/parseExcerpt.js'
@@ -46,6 +48,9 @@ import { clearPendingImport } from '../../utils/pendingImport.js'
  *     ratios.js/dataQuality.js already compute, not new calculations.
  */
 
+// Tabs that aren't a financial statement: no sections, no lines to drag in.
+const NOT_STATEMENTS = new Set(['holdings', 'rpt', 'formulas', 'repo'])
+
 const TABLES = [
   { key: 'income',    label: 'P&L',        icon: '📊' },
   // Same P&L field set as `income`, sliced by quarter instead of by fiscal
@@ -56,6 +61,9 @@ const TABLES = [
   { key: 'quarterly', label: 'Quarterly',  icon: '🗓️' },
   { key: 'balance',   label: 'Balance',    icon: '⚖️' },
   { key: 'cashflow',  label: 'Cash Flow',  icon: '💵' },
+  // Who owns the company (with pledge) and its related-party dealings, by quarter.
+  { key: 'holdings',  label: 'Shareholding', icon: '👥' },
+  { key: 'rpt',       label: 'Related party', icon: '🤝' },
   { key: 'formulas',  label: 'Formulas',   icon: '🧮' },
   { key: 'repo',      label: 'Repository', icon: '📚' },
 ]
@@ -107,7 +115,7 @@ function assignmentSummary(data, field) {
 }
 
 export default function HistoryTableModal({ open, onClose, initialFocus, pendingImport = null }) {
-  const { state, editHistoryCells, addCustomField, removeCustomField, mergeCustomFields, setGrowthMethodWindow, moveFieldAssignment, moveLine, applyPastedTable } = useApp()
+  const { state, editHistoryCells, addCustomField, removeCustomField, mergeCustomFields, setGrowthMethodWindow, moveFieldAssignment, moveLine, applyPastedTable, setQualInputs } = useApp()
   useSyncExternalStore(onRepoChange, getRepoVersion)   // re-render when the repository changes
   const data = state?.data
   const currency = data?.currency
@@ -163,7 +171,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus, pending
   const tabHoverTimer = useRef(null)
   const clearTabHover = () => { if (tabHoverTimer.current) { clearTimeout(tabHoverTimer.current); tabHoverTimer.current = null } }
   const onTabDragEnter = (key) => {
-    if (key === table || key === 'formulas' || key === 'repo' || pendingCount > 0) return
+    if (key === table || NOT_STATEMENTS.has(key) || pendingCount > 0) return
     clearTabHover()
     tabHoverTimer.current = setTimeout(() => { setTable(key); tabHoverTimer.current = null }, 600)
   }
@@ -227,7 +235,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus, pending
   const customFields = tableCustom.filter(f => !f.line)
   const linesBySection = {}
   for (const f of lineFields) (linesBySection[f.section ?? '__unplaced'] ||= []).push(f)
-  const checks = table === 'formulas' || table === 'repo' ? {} : sectionChecks(data, table)
+  const checks = NOT_STATEMENTS.has(table) ? {} : sectionChecks(data, table)
 
   const trackedKeys = Object.keys(METRICS).filter(k => METRICS[k].table === metricsTableFor(table))
   const signatureKeys = TABLE_SHAPE[table]?.signature || []
@@ -528,7 +536,13 @@ export default function HistoryTableModal({ open, onClose, initialFocus, pending
         </div>
       )}
 
-      {table === 'repo' ? (
+      {table === 'holdings' ? (
+        <HoldingsTab holdings={state?.holdingsData} arData={state?.arData}
+          onRemovePledge={q => window.confirm(`Remove the ${q} pledge reading?`) && setQualInputs({ arData: removeTrendRow(state?.arData, 'pledgeTrend', q) })} />
+      ) : table === 'rpt' ? (
+        <RptTab arData={state?.arData}
+          onRemove={q => window.confirm(`Remove the ${q} related-party reading?`) && setQualInputs({ arData: removeTrendRow(state?.arData, 'rptTrend', q) })} />
+      ) : table === 'repo' ? (
         <RepoTab ticker={data?.ticker || state?.ticker} data={data} moveLine={moveLine} />
       ) : table === 'formulas' ? (
         <FormulasTab data={data} div={div} focusField={focusField}

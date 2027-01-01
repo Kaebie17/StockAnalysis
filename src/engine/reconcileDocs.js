@@ -132,7 +132,20 @@ export function addRptRow(existing, r, source = 'Results filing') {
     asOf: r.asOf, present: true, source,
     pctOfRevenue: r.tradePct, tradePct: r.tradePct, outflowPct: r.outflowPct, royaltyPct: r.royaltyPct,
     fundingClosing: Math.round(r.totals.funding.closing), treasuryClosing: Math.round(r.totals.treasury.closing),
+    // Each transaction, for the data table (₹ Cr).
+    items: (r.rows || []).map(x => ({
+      counterparty: x.counterparty || null, what: x.details || x.type || null, category: x.category,
+      amount: x.amount != null ? Math.round(x.amount * 100) / 100 : null,
+      closing: x.closing != null ? Math.round(x.closing * 100) / 100 : null,
+    })),
   })
+  return out
+}
+
+// Remove one period's reading from a trend (pledgeTrend / rptTrend).
+export function removeTrendRow(existing, slot, asOf) {
+  const out = { ...emptyArData(), ...(existing || {}) }
+  out[slot] = (out[slot] || []).filter(r => !sameAsOf(r.asOf, asOf))
   return out
 }
 
