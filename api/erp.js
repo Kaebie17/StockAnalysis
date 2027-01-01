@@ -25,9 +25,9 @@
 //      outside it is a model error, not a market event.
 //   2. Failure returns the LAST GOOD value with its date, never a default.
 
-import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor, liveModel } from './_lib.js'
+import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor } from './_lib.js'
 
-const DEFAULT_MODEL = 'gemini-3.8-flash'
+const DEFAULT_MODEL = 'gemini-2.5-flash'
 
 // Plausible bands by market, from the realistic historical range Damodaran's
 // own published total-ERP-by-country figures have moved in — generously
@@ -65,7 +65,7 @@ export default async function handler(req, res) {
           note: 'No API key configured, so the equity risk premium cannot be fetched.' })
   }
 
-  const MODEL = liveModel(q.model, DEFAULT_MODEL)
+  const MODEL = q.model || DEFAULT_MODEL
 
   try {
     const r = await fetch(

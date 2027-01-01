@@ -29,9 +29,9 @@
 // getting a real, small-cap Indian ticker symbol right matters more here
 // than in a single-company classification.
 
-import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor, liveModel } from './_lib.js'
+import { checkOrigin, requireOrigin, rateLimit, geminiErrorDetail, thinkingConfigFor } from './_lib.js'
 
-const DEFAULT_MODEL = 'gemini-3.8-flash'
+const DEFAULT_MODEL = 'gemini-2.5-flash'
 const MAX_PEERS = 20
 
 const SYSTEM_INSTRUCTION =
@@ -65,7 +65,7 @@ export default async function handler(req, res) {
 
   if (!key) return res.status(200).json({ peers: null, error: 'no_key', detail: 'No API key configured.' })
 
-  const MODEL = liveModel(body.model, DEFAULT_MODEL)
+  const MODEL = body.model || DEFAULT_MODEL
   // Deliberately no NSE (or Yahoo) sector/industry label in the input — NSE's
   // own label is too coarse for this exact company (Dixon: "Consumer
   // Electronics" vs. its real EMS/ODM/contract-manufacturing model) and

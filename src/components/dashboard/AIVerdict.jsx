@@ -27,7 +27,7 @@ function friendlyAiError(err, raw) {
 function hashStr(str) { let h = 0; for (let i = 0; i < str.length; i++) { h = (h * 31 + str.charCodeAt(i)) | 0 } return h.toString(36) }
 
 // Suggestions only — any model ID from Google AI Studio can be typed in.
-const MODEL_SUGGESTIONS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']
+const MODEL_SUGGESTIONS = ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite']
 
 export default function AIVerdict() {
   const { state } = useApp()
@@ -125,7 +125,7 @@ export default function AIVerdict() {
       <form onSubmit={e => { e.preventDefault(); saveSettings() }} className="flex flex-col sm:flex-row gap-2">
         <input value={modelInput} onChange={e => setModelInput(e.target.value)} list="ai-model-suggestions"
           autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off"
-          title="Gemini model used by every AI call" placeholder="Model, e.g. gemini-3.8-flash"
+          title="Gemini model used by every AI call" placeholder="Model, e.g. gemini-2.5-flash"
           className="input-field text-xs bg-navy-900 sm:w-48" />
         <datalist id="ai-model-suggestions">
           {MODEL_SUGGESTIONS.map(m => <option key={m} value={m} />)}
