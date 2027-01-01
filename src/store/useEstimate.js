@@ -12,6 +12,7 @@ import { getAiKey } from '../utils/aiKey.js'
 import { peerBandFrom, detectRerating } from '../engine/rerating.js'
 import { forwardPeBand, pbBand, evMultipleBand } from '../engine/estimate.js'
 import { financialsFromRatioResult } from '../engine/peerCompatibility.js'
+import { screenedPeerBand } from '../engine/peerBands.js'
 import { assessMoatQuality } from '../engine/moatQuality.js'
 import { moatGovernanceAdjustment } from '../engine/valuationAdjust.js'
 import { adjustedIntrinsicValue } from '../engine/valuation.js'
@@ -199,6 +200,9 @@ export function useEstimate(state, opts = {}) {
   }, [market, opts?.userKey])
 
   const peerBand = peerBandFrom(peers, financialsFromRatioResult(state?.ratioResult))
+  // Lenders are valued on book: the peer-weight slider blends toward the
+  // confirmed peers' P/B (buildLenderEstimate).
+  const pbPeerBand = screenedPeerBand({ peers, metric: 'pb', targetFin: financialsFromRatioResult(state?.ratioResult), eligibilityMetric: 'pb' })
 
   // Every function called below this point — assessFromQuarterly,
   // buildJustifiedEstimate/averagePayoutPct, buildEstimate, forwardPeBand,
@@ -299,6 +303,7 @@ export function useEstimate(state, opts = {}) {
     // something the engine infers. Defaults to 0 (peers have no effect),
     // persisted the same way growthWindowYears/confirmedPeers are.
     peerWeight: state.data?.peerWeight ?? 0,
+    pbPeerBand,
   }) : null
 
   // Re-rating check runs against the same band AND THE SAME METRIC the

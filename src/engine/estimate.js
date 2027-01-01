@@ -1002,6 +1002,19 @@ export function buildLenderEstimate(ratioResult, opts = {}) {
     multipleBasis = 'current'; multipleLabel = `today's P/B ±${Math.round(d * 100)}% (its own price dispersion, no usable multiple history)`
   } else return null
 
+  // Peer-weight slider: pull the multiple toward the confirmed peers' median
+  // P/B (0 = its own history only, 1 = peers only). A re-rating you set stays.
+  const w = Math.max(0, Math.min(1, opts.peerWeight ?? 0))
+  const pp = opts.pbPeerBand
+  let peerGap = null
+  if (w > 0 && pp?.median > 0 && multipleBasis !== 'revision') {
+    const mix = (a, b) => round((1 - w) * a + w * b, 2)
+    multiples = { low: mix(multiples.low, pp.low ?? pp.median), base: mix(multiples.base, pp.median), high: mix(multiples.high, pp.high ?? pp.median) }
+    multipleLabel += ` — blended ${Math.round(w * 100)}% toward ${pp.count} peers' median ${round(pp.median, 2)}× book`
+  } else if (w > 0 && !(pp?.median > 0)) {
+    peerGap = 'Peer weight is set, but fewer than 3 confirmed peers have P/B loaded — nothing to blend toward yet'
+  }
+
   const target = {
     low:  round(forwardBook * multiples.low),
     base: round(forwardBook * multiples.base),
@@ -1014,6 +1027,7 @@ export function buildLenderEstimate(ratioResult, opts = {}) {
   } : null
 
   const degraded = []
+  if (peerGap) degraded.push(peerGap)
   if (multipleBasis !== 'observed' && multipleBasis !== 'revision')
     degraded.push(`Multiple from ${multipleLabel}`)
   if (payout == null && histPayout != null)
