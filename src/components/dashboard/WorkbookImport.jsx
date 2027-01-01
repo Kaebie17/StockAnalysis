@@ -31,7 +31,7 @@ export default function WorkbookImport({
   const parsed = Object.fromEntries(tables.map(t => {
     const { type, unit } = settings[t.id]
     if (type === 'skip') return [t.id, null]
-    const r = readTable(t.fixedText || tableToText(t), type)
+    const r = readTable(t.fixedText || tableToText(t), type, t.readOpts || {})
     const scale = UNITS[unit]?.value ?? 1
     // Median ratio of this sheet's figure to the app's own, over overlapping periods.
     const f = CHECK_FIELD[type]

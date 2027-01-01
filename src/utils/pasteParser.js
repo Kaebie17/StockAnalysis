@@ -297,6 +297,12 @@ export function parsePastedTable(text, tableType, opts = {}) {
     if (cells.length < 2) continue
 
     let matchedField = overrides[norm] || null
+    // opts.centralLabels: only these labels may set a central item; any other
+    // row is a filing line, however closely its label resembles an item's.
+    if (!matchedField && opts.centralLabels && !opts.centralLabels.has(norm)) {
+      if (Object.keys(byYear).length && !unmatchedByLabel.has(norm)) unmatchedByLabel.set(norm, { rawLabel, normalizedLabel: norm })
+      continue
+    }
     if (!matchedField && parts.has(norm)) {
       if (Object.keys(byYear).length && !unmatchedByLabel.has(norm)) unmatchedByLabel.set(norm, { rawLabel, normalizedLabel: norm })
       continue
@@ -317,7 +323,9 @@ export function parsePastedTable(text, tableType, opts = {}) {
       for (const [field, aliases] of Object.entries(aliasMap)) {
         for (const a of aliases) {
           if (norm === a) { bestField = field; bestAlias = a; break }
-          if (a.length >= 6 && norm.startsWith(a) && a.length > bestAlias.length && !exactMatchFields.has(field)) {
+          // A filing's own tagged labels (XBRL) are matched exactly only: "Expenses
+          // on CSR" is not the Expenses item.
+          if (!opts.exactOnly && a.length >= 6 && norm.startsWith(a) && a.length > bestAlias.length && !exactMatchFields.has(field)) {
             bestField = field; bestAlias = a
           }
         }

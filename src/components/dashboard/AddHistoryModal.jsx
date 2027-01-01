@@ -5,6 +5,7 @@ import { readFinancialWorkbook } from '../../utils/workbookImport.js'
 import WorkbookImport from './WorkbookImport.jsx'
 import { splitScreenerPage, screenerWorkbook } from '../../utils/screenerPage.js'
 import { bookmarkletFor } from '../../utils/bookmarklet.js'
+import { readXbrl, isXbrl } from '../../utils/xbrlImport.js'
 import { expandHints as expandersFor, METRICS } from '../../engine/metrics.js'
 import { parseHoldings } from '../../engine/parseHoldings.js'
 import { useApp } from '../../store/AppContext.jsx'
@@ -111,6 +112,15 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
     if (!file) return
     setXlsxNote(null)
     try {
+      // An NSE/BSE XBRL filing (.xml) — two years of statements and their notes.
+      if (/\.xml$/i.test(file.name)) {
+        const text = await file.text()
+        if (!isXbrl(text)) throw new Error("That XML file isn't an XBRL filing.")
+        const wb = readXbrl(text, file.name)
+        if (!wb.tables.length) throw new Error('No annual or quarterly statements found in that filing.')
+        setWorkbook({ ...wb, fileName: `${wb.company || file.name}${wb.basis ? ` (${wb.basis.toLowerCase()})` : ''} — XBRL` })
+        return
+      }
       setWorkbook({ ...(await readFinancialWorkbook(await file.arrayBuffer())), fileName: file.name })
     } catch (e) {
       setXlsxNote({ ok: false, msg: e?.message || 'Could not read that file.' })
@@ -278,8 +288,8 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
             {!focusLabel && (
               <div className="space-y-1">
                 <label className="btn-ghost text-sm w-full inline-flex items-center justify-center cursor-pointer">
-                  📄 Or upload an Excel file (Screener export or the company's own)
-                  <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  📄 Or upload a file: Excel (Screener export or the company's own) or an NSE/BSE XBRL filing (.xml)
+                  <input type="file" accept=".xlsx,.xml,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/xml,application/xml"
                     className="hidden" onChange={e => { loadXlsx(e.target.files?.[0]); e.target.value = '' }} />
                 </label>
                 {xlsxNote && <p className={`text-xs ${xlsxNote.ok ? 'text-bull' : 'text-bear'}`}>{xlsxNote.msg}</p>}

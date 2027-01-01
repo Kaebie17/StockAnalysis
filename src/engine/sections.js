@@ -279,7 +279,7 @@ const slug = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').repl
  * @returns [{ key, label, normalizedLabel, section, role, sign, placedBy, via,
  *            unscaled, values: { year: number }, context: { above, below, heading } }]
  */
-export function placeLines(lines, tableType) {
+export function placeLines(lines, tableType, opts = {}) {
   const out = []
   const usedKeys = new Set()
   let heading = null          // { section, label } while inside an item's sub-lines
@@ -305,18 +305,24 @@ export function placeLines(lines, tableType) {
     } else if (ln.aliasField) {
       // Printed twice with different figures (non-current + current) — both parts.
       placed = { section: ln.aliasField, role: 'part', sign: 1, placedBy: 'builtin', via: { kind: 'builtin' }, fixed: true }
-    } else {
+    } else if (!opts.repoLabels || opts.repoLabels.includes(norm)) {
       const r = repoLookup(tableType, norm)
       if (r) placed = { ...r, placedBy: r.via.kind === 'builtin' ? 'builtin' : 'repo' }
     }
+    // A filing's note lines (XBRL) break down items already present; only the
+    // face lines named in repoLabels may add into an item.
+    const noteLine = opts.repoLabels && !opts.repoLabels.includes(norm)
     // "Total trade payables" — the whole of the item it names, or of the open heading.
-    if (!placed && norm.startsWith('total')) {
+    if (!placed && !noteLine && norm.startsWith('total')) {
       const f = aliasField(tableType, norm.slice(5))
       const section = f || (heading?.section && (norm.slice(5) === normalizeLabel(heading.label)) ? heading.section : null)
       if (section) placed = { section, role: 'total', sign: 1, placedBy: 'heading', via: { kind: 'heading', heading: heading?.label || null } }
     }
-    if (!placed && heading?.section) {
+    if (!placed && !noteLine && heading?.section) {
       placed = { section: heading.section, role: 'part', sign: 1, placedBy: 'heading', via: { kind: 'heading', heading: heading.label } }
+    }
+    if (!placed && opts.unknownTo) {
+      placed = { section: opts.unknownTo, role: 'part', sign: 1, placedBy: 'source', via: { kind: 'source', source: opts.sourceName || null } }
     }
     const sameSection = placed && heading?.section && placed.section === heading.section
     if (placed && heading?.section && !sameSection) heading = null
@@ -382,6 +388,9 @@ export function applySections(data) {
   let changed = false
   const customFields = data.customFields.map(f => {
     if (!f.line || f.placedBy === 'user' || f.placedBy === 'heading') return f
+    // Kept where its import put it (an XBRL note line): it breaks down an item
+    // already present, so the repository must not add it in again.
+    if (f.placedBy === 'source') return f
     const r = f.unscaled ? { section: OTHER, role: 'part', sign: 1, via: { kind: 'builtin' } } : repoLookup(f.table, f.normalizedLabel)
     if (f.fixedSection && !r) return f   // a duplicate-label part keeps its item
     const section = r?.section ?? UNPLACED
@@ -546,9 +555,13 @@ export function placementNote(f) {
 // ── One way in for every import (paste box, gap fill, workbook) ───────────────
 
 /** Parse a pasted/converted table and place its filing lines. */
-export function readTable(text, tableType) {
-  const parsed = parsePastedTable(text, tableType, { parts: partLabels(tableType) })
-  const lineItems = parsed.rejected ? [] : placeLines(pctToAmounts(parsed, tableType), tableType)
+// opts.exactOnly: labels matched to items exactly (a filing's tagged labels).
+// opts.unknownTo: where a line the repository doesn't know goes — OTHER for a
+// filing whose note lines mostly feed nothing (XBRL), instead of Unplaced.
+export function readTable(text, tableType, opts = {}) {
+  const parsed = parsePastedTable(text, tableType, { parts: partLabels(tableType), exactOnly: !!opts.exactOnly,
+    centralLabels: opts.centralLabels ? new Set(opts.centralLabels) : null })
+  const lineItems = parsed.rejected ? [] : placeLines(pctToAmounts(parsed, tableType), tableType, opts)
   return { ...parsed, lineItems, placement: placementSummary(lineItems) }
 }
 
