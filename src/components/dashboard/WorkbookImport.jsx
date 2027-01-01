@@ -155,8 +155,8 @@ export default function WorkbookImport({
           </div>
           <p className="text-[11px] text-slate-500">
             {mode === 'replace'
-              ? 'Replace overwrites matching fields with this workbook\'s values, including anything corrected by hand.'
-              : 'Gap fill only adds values where nothing exists yet, or where the existing value didn\'t come from a paste or import.'}
+              ? 'Replace overwrites matching fields with this workbook\'s values, including anything corrected by hand, and its lines become each year\'s breakdown.'
+              : 'Gap fill only adds values where nothing exists yet, or where the existing value was calculated or fetched rather than pasted or imported. A year that already has an item\'s breakdown keeps it; this file\'s lines for that item and year are left out, so nothing is counted twice.'}
           </p>
         </div>
         {nav}

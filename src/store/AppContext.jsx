@@ -70,7 +70,7 @@ const initial = {
   computedBeta: null,   // { beta, n, years, r2, label } | { beta: null, insufficientReason } | null (not yet resolved)
 }
 
-function reducer(s, a) {
+export function reducer(s, a) {
   switch (a.type) {
     case 'FETCH_START':
       return { ...s, status: 'loading', error: null, progress: null,
@@ -207,6 +207,36 @@ function reducer(s, a) {
       // Filing lines that aren't a central item (src/engine/sections.js) — kept as
       // their own rows under a section. Gap fill / Replace apply to them the same way.
       let customFields = s.data.customFields || []
+      // One source per item per year: whoever supplies a year's item supplies
+      // its breakdown. Gap fill — a year that already has the item (a pasted
+      // figure, or lines of its own under it) keeps that breakdown, and this
+      // import's lines under that item are left out for that year (otherwise
+      // Screener's "Employee Cost" and a filing's "Employee benefit expense"
+      // both sit under Expenses and count it twice). Replace — this import's
+      // lines become the year's breakdown: other lines under that item are
+      // cleared for the year, and an item figure this import didn't set is
+      // cleared too, so it's rebuilt from the new lines.
+      const SKIP_SECTIONS = new Set([null, undefined, '__other'])
+      const importKeys = new Set((a.lines || []).map(l => l.key))
+      const importBySection = {}                  // section → Set(year) this import has lines for
+      for (const ln of (a.lines || [])) {
+        if (SKIP_SECTIONS.has(ln.section)) continue
+        for (const [y, t] of Object.entries(ln.values || {})) if (t?.value != null) (importBySection[ln.section] ||= new Set()).add(y)
+      }
+      const priorLines = (customFields || []).filter(f => f.line && f.table === a.tableType && !importKeys.has(f.key) && !SKIP_SECTIONS.has(f.section))
+      const setByImport = (y, field) => a.taggedRows.some(r => r.year === y && r[field]?.value != null)
+      const yearHasItem = (y, section) => merged[y]?.[section]?.status === 'pasted' && !setByImport(y, section)
+        || priorLines.some(f => f.section === section && merged[y]?.[f.key]?.value != null)
+      const keepOld = {}                          // section → Set(year) whose existing breakdown stays (Gap fill)
+      for (const [section, years] of Object.entries(importBySection)) {
+        for (const y of years) {
+          if (!merged[y]) continue
+          if (a.overwrite) {
+            for (const f of priorLines) if (f.section === section) delete merged[y][f.key]
+            if (!setByImport(y, section) && merged[y][section]) delete merged[y][section]
+          } else if (yearHasItem(y, section)) (keepOld[section] ||= new Set()).add(y)
+        }
+      }
       for (const ln of (a.lines || [])) {
         const { values, ...def } = ln
         const i = customFields.findIndex(f => f.key === ln.key)
@@ -218,6 +248,7 @@ function reducer(s, a) {
             ...(keepPlace ? {} : { section: def.section, role: def.role, sign: def.sign, placedBy: def.placedBy, via: def.via, fixedSection: def.fixedSection }) }))
         }
         for (const [year, tagged] of Object.entries(values || {})) {
+          if (keepOld[ln.section]?.has(year)) continue
           if (!merged[year]) merged[year] = { year }
           const existingIsPasted = merged[year][ln.key]?.status === 'pasted'
           if (tagged?.value != null && (a.overwrite || !existingIsPasted)) merged[year][ln.key] = tagged

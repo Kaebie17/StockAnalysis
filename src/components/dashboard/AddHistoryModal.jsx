@@ -178,7 +178,8 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
   // be silently kept unless Overwrite is checked) instead of leaving that
   // invisible until after confirming.
   const existingHistoryFor = (tableType) => {
-    if (tableType === 'income' || tableType === 'quarterly')
+    if (tableType === 'quarterly') return appState?.data?.quarterlyHistory || []
+    if (tableType === 'income')
       return appState?.data?.reportedIncomeHistory || appState?.data?.incomeHistory || []
     if (tableType === 'balance')  return appState?.data?.balanceHistory  || []
     if (tableType === 'cashflow') return appState?.data?.cashflowHistory || []
