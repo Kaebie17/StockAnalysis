@@ -80,7 +80,7 @@ const BUILTIN_PARTS = {
       'Borrowings (non-current)', 'Borrowings (current)', 'Current maturities of long-term debt',
       'Current maturities of long term borrowings', 'Lease liabilities', 'Non-current lease liabilities',
       'Current lease liabilities', 'Other borrowings', 'Preference capital', 'Preference share capital', 'Debentures', 'Term loans', 'Working capital loans', 'Commercial paper'],
-    cash: ['Cash on hand', 'Balances with banks', 'Balances with banks in current accounts', 'Cheques, drafts on hand',
+    cash: ['Cash and cash equivalents', 'Cash on hand', 'Balances with banks', 'Balances with banks in current accounts', 'Cheques, drafts on hand',
       'Bank balances other than cash and cash equivalents', 'Other bank balances'],
     tradeReceivables: ['Trade receivables considered good - secured', 'Trade receivables considered good - unsecured',
       'Trade receivables which have significant increase in credit risk', 'Trade receivables - credit impaired',
@@ -254,10 +254,43 @@ export function layoutFor(tableType) {
   return [...listed, ...keys.filter(k => !seen.has(k)).map(key => ({ key, children: [] }))]
 }
 
-/** Sections for one statement, in metrics.js order: [{ key, label }]. */
+// What each item is, whatever a source calls it. Every import (Screener,
+// XBRL) and the AI placement follow these, so one company's years and two
+// companies' tables hold the same thing under the same item.
+export const DEFINITIONS = {
+  revenue: 'Revenue from operations: sales of products and services plus other operating revenue. Excludes other (non-operating) income.',
+  expenses: 'Operating expenses before interest, depreciation and exceptional items: COGS, employee cost, power and fuel, manufacturing, selling, admin and other expenses.',
+  cogs: 'Cost of materials consumed + purchases of stock-in-trade + change in inventories of finished goods, WIP and stock-in-trade.',
+  otherIncome: 'Non-operating income: interest, dividends, gains on investments, rent, forex gains, write-backs. Excludes exceptional items.',
+  exceptionalItems: 'One-off items before tax, plus profit or loss from discontinued operations.',
+  interest: 'Finance costs: interest on borrowings and leases, other borrowing costs.',
+  depreciation: 'Depreciation of tangible and right-of-use assets plus amortisation of intangibles.',
+  profitBeforeTax: 'Profit before tax including exceptional items and discontinued operations.',
+  tax: 'Current tax + deferred tax + earlier-year adjustments.',
+  netProfit: 'Profit for the period, before the minorities\' share.',
+  profitForEPS: 'Profit attributable to the owners of the parent.',
+  minorityInterest: 'Amount added to net profit to reach the owners\' profit: the minorities\' share of profit, negated.',
+  eps: 'Basic EPS, continuing and discontinued operations together.',
+  equityCapital: 'Paid-up equity share capital.',
+  reserves: 'Other equity: all reserves and surplus of the owners. Excludes non-controlling interest.',
+  totalDebt: 'All borrowings, long and short term, current maturities, lease liabilities and preference capital.',
+  fixedAssets: 'Net block: property, plant and equipment, right-of-use assets, goodwill and other intangibles. Excludes CWIP and investments.',
+  cash: 'Cash and cash equivalents plus other bank balances (deposits).',
+  tradeReceivables: 'Trade receivables, current and non-current, net of loss allowance.',
+  inventories: 'Raw materials, WIP, finished goods, stock-in-trade, stores and spares.',
+  tradePayables: 'Trade payables, current and non-current, MSME and others.',
+  advanceFromCustomers: 'Advances received from customers and unearned revenue.',
+  operatingCF: 'Net cash from operating activities.',
+  capex: 'Purchase of property, plant and equipment and intangibles.',
+  investingCF: 'Net cash from investing activities.',
+  financingCF: 'Net cash from financing activities.',
+}
+
+/** Sections for one statement, in metrics.js order: [{ key, label, definition }]. */
 export function sectionsFor(tableType) {
   const t = metricsTable(tableType)
-  return Object.entries(METRICS).filter(([, m]) => m.table === t).map(([key, m]) => ({ key, label: m.label }))
+  return Object.entries(METRICS).filter(([, m]) => m.table === t)
+    .map(([key, m]) => ({ key, label: m.label, definition: DEFINITIONS[key] || null }))
 }
 export function sectionLabel(key) {
   if (key === OTHER) return 'Not used in calculations'

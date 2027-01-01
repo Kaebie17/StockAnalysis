@@ -24,7 +24,7 @@ export async function aiPlaceUnplaced({ data, table, ticker, userKey }) {
   const recent = [...hist].sort((a, b) => String(a.year).localeCompare(String(b.year))).slice(-3)
   const examples = builtinEntries().filter(e => e.table === metricsTable(table))
   const sections = sectionsFor(table).map(s => ({
-    key: s.key, label: s.label,
+    key: s.key, label: s.label, definition: s.definition,
     examples: examples.filter(e => e.section === s.key).slice(0, 4).map(e => e.rawLabel),
   }))
   const lines = unplaced.map(f => ({

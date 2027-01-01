@@ -177,7 +177,9 @@ export function computeNormalizedRow(row) {
 
   // ── eps basis (attributable to parent shareholders) ──
   const minorityShare = val(row?.minorityInterest) ?? 0
-  const reportedEpsBasis = val(row?.profitForEPS) ?? (np - minorityShare)
+  // Minority share is added to net profit to reach the owners' profit
+  // (Screener: Net Profit −27 + Minority share 3 = Profit for EPS −24).
+  const reportedEpsBasis = val(row?.profitForEPS) ?? (np + minorityShare)
   const directPE = val(row?.profitForPE)
   let epsBasisAdjusted, epsDerived
   // A directly disclosed "Profit for PE" is trusted as-is, negative or not —

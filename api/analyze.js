@@ -45,6 +45,8 @@ Return only the verdict text, 4-6 sentences. No buy/sell/hold advice, no recomme
 // function limit. Gets only the unplaced lines, each with its neighbours.
 const PLACE_SYSTEM = `You place lines from a company's financial statements into a fixed list of sections. Each line comes with the line printed above and below it, the heading it sits under, and its latest figures. Use those to tell apart lines with generic names (e.g. "Others" under trade payables vs under other expenses).
 
+Each section has a "definition": the app's standard for what it includes and excludes, the same for every company. Place by the definition, not by the filing's own grouping: a line the definition excludes is not a part of that section even if the filing prints it there.
+
 For each line return:
 - "section": one key from the sections list, or "other" if the line is real but belongs to none of them, or "unsure" if you cannot tell.
 - "role": "part" if it is one component of the section, "total" if it is the whole section under another name (e.g. "Sundry creditors" for Trade Payables).

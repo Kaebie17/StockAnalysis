@@ -13,42 +13,50 @@
  * repository, or stored as "not used" when nothing knows it.
  */
 
-// Tag → label the paste importer matches to a central item (metrics.js) or the
-// repository (sections.js). Ind AS "Expenses" is total expenses, interest and
-// depreciation included — not the Expenses item.
-const FACE = {
-  RevenueFromOperations: 'Revenue from operations',
-  OtherIncome: 'Other income',
-  Income: 'Total income',
-  Expenses: 'Total expenses',
-  FinanceCosts: 'Finance costs',
-  DepreciationDepletionAndAmortisationExpense: 'Depreciation and amortisation',
-  ExceptionalItemsBeforeTax: 'Exceptional items',
-  ProfitBeforeTax: 'Profit before tax',
-  TaxExpense: 'Tax expense',
-  ProfitLossForPeriod: 'Profit for the period',
-  ProfitLossAttributableToOwnersOfParent: 'Profit for EPS',
-  ProfitLossAttributableToNonControllingInterests: 'Minority share',
-  ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod: 'Share of profit of associates',
-  BasicEarningsLossPerShareFromContinuingOperations: 'EPS',
-  EquityShareCapital: 'Equity share capital',
-  OtherEquity: 'Other equity',
-  EquityAttributableToOwnersOfParent: 'Equity attributable to owners',
-  Equity: 'Total equity including non-controlling interests',
-  Assets: 'Total assets',
-  EquityAndLiabilities: 'Equity and liabilities',
-  PropertyPlantAndEquipment: 'Property, plant and equipment',
-  TradeReceivablesCurrent: 'Trade receivables',
-  CashAndCashEquivalents: 'Cash and cash equivalents',
-  TradePayablesCurrent: 'Trade payables',
-  CurrentAssets: 'Total current assets',
-  CurrentLiabilities: 'Total current liabilities',
-  CashFlowsFromUsedInOperatingActivities: 'Net cash from operating activities',
-  CashFlowsFromUsedInInvestingActivities: 'Net cash from investing activities',
-  CashFlowsFromUsedInFinancingActivities: 'Net cash from financing activities',
-  PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities: 'Purchase of property, plant and equipment',
-  Inventories: 'Inventories',
-}
+// Each item built the way the app defines it (sections.js DEFINITIONS) from the
+// tags that make it up, not from the filing's line of the same name.
+// [label, tags]: the first tag must be filed, the rest are added when present.
+// { first }: alternative tags, the first one filed is used. [tag, −1] subtracts.
+// Ind AS "Expenses" is total expenses, interest and depreciation included — not
+// the Expenses item, which is built from its parts.
+const ITEMS = [
+  ['Revenue from operations', ['RevenueFromOperations']],
+  ['Other income', ['OtherIncome']],
+  ['Total income', ['Income']],
+  ['Total expenses', ['Expenses']],
+  ['Finance costs', ['FinanceCosts']],
+  ['Depreciation and amortisation', ['DepreciationDepletionAndAmortisationExpense']],
+  // Discontinued operations are a one-off: counted with exceptional items and
+  // in PBT, so PBT − tax still equals net profit.
+  ['Exceptional items', ['ExceptionalItemsBeforeTax', 'ProfitLossFromDiscontinuedOperationsAfterTax']],
+  ['Profit before tax', ['ProfitBeforeTax', 'ProfitLossFromDiscontinuedOperationsAfterTax']],
+  ['Tax expense', ['TaxExpense']],
+  ['Profit for the period', ['ProfitLossForPeriod']],
+  ['Profit for EPS', { first: ['ProfitOrLossAttributableToOwnersOfParent', 'ProfitLossAttributableToOwnersOfParent'] }],
+  // Added to net profit to reach the owners' profit: the minorities' share, negated.
+  ['Minority share', { first: [['ProfitOrLossAttributableToNonControllingInterests', -1], ['ProfitLossAttributableToNonControllingInterests', -1]] }],
+  ['Share of profit of associates', ['ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod']],
+  ['EPS', { first: ['BasicEarningsLossPerShare', 'BasicEarningsLossPerShareFromContinuingOperations'] }],
+  ['Equity share capital', ['EquityShareCapital']],
+  ['Other equity', ['OtherEquity']],
+  ['Equity attributable to owners', ['EquityAttributableToOwnersOfParent']],
+  ['Total equity including non-controlling interests', ['Equity']],
+  ['Total assets', ['Assets']],
+  ['Equity and liabilities', ['EquityAndLiabilities']],
+  // Net block: tangible, right-of-use and intangible assets. CWIP is apart.
+  ['Fixed Assets', ['PropertyPlantAndEquipment', 'RightOfUseAssets', 'Goodwill', 'OtherIntangibleAssets']],
+  ['Trade receivables', ['TradeReceivablesCurrent', 'TradeReceivablesNoncurrent']],
+  // Cash and bank balances: deposits with banks count as cash.
+  ['Cash Equivalents', ['CashAndCashEquivalents', 'BankBalanceOtherThanCashAndCashEquivalents']],
+  ['Trade payables', ['TradePayablesCurrent', 'TradePayablesNoncurrent']],
+  ['Inventories', ['Inventories']],
+  ['Total current assets', ['CurrentAssets']],
+  ['Total current liabilities', ['CurrentLiabilities']],
+  ['Net cash from operating activities', ['CashFlowsFromUsedInOperatingActivities']],
+  ['Net cash from investing activities', ['CashFlowsFromUsedInInvestingActivities']],
+  ['Net cash from financing activities', ['CashFlowsFromUsedInFinancingActivities']],
+  ['Purchase of property, plant and equipment', ['PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities']],
+]
 // Face-statement lines that add into an item (COGS, Expenses, Tax, Total Debt…).
 // Every other figure is a note breaking down something already counted, and is
 // stored without being added in.
@@ -63,6 +71,8 @@ const PARTS = {
   AdvanceReceivedFromCustomers: 'Advance received from customers',
   BorrowingsNoncurrent: 'Borrowings (non-current)',
   BorrowingsCurrent: 'Borrowings (current)',
+  CashAndCashEquivalents: 'Cash and cash equivalents',
+  BankBalanceOtherThanCashAndCashEquivalents: 'Bank balances other than cash and cash equivalents',
 }
 const norm = s => s.toLowerCase().replace(/[^a-z0-9]/g, '')
 const PER_SHARE = /EarningsLossPerShare|PerShare$/
@@ -97,9 +107,8 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
   const company = text('NameOfCompany')
   const basis = text('NatureOfReportStandaloneConsolidated')
 
-  // type → label → { date → value }
-  const tables = { income: {}, quarterly: {}, balance: {}, cashflow: {} }
-  const order = { income: [], quarterly: [], balance: [], cashflow: [] }
+  // tag → type → { date → value }, in filing order
+  const facts = new Map()
   for (const m of xml.matchAll(/<([\w-]+):([A-Za-z0-9]+)\b([^>]*)>([^<]*)<\/\1:\2>/g)) {
     const [, , tag, attrs, raw] = m
     const c = ctx[attrs.match(/contextRef="([^"]+)"/)?.[1]]
@@ -109,11 +118,42 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
     if (!isFinite(n) || raw.trim() === '') continue
     const perShare = PER_SHARE.test(tag)
     if (!perShare && !/^INR$/i.test(unit)) continue                  // shares, percentages, other currencies
-    if (perShare && tag !== 'BasicEarningsLossPerShareFromContinuingOperations') continue
+    if (perShare && !/^BasicEarningsLossPerShare(FromContinuingOperations)?$/.test(tag)) continue
     const type = c.kind === 'instant' ? 'balance' : c.kind === 'quarter' ? 'quarterly' : CASH_FLOW.test(tag) ? 'cashflow' : 'income'
-    const name = FACE[tag] || PARTS[tag] || humanize(tag)
+    if (!facts.has(tag)) facts.set(tag, {})
+    const byType = facts.get(tag)
+    ;(byType[type] ||= {})[c.date] = perShare ? n : n / 1e7           // ₹ crore, as Screener shows
+  }
+
+  // type → label → { date → value }
+  const tables = { income: {}, quarterly: {}, balance: {}, cashflow: {} }
+  const order = { income: [], quarterly: [], balance: [], cashflow: [] }
+  const put = (type, name, date, v) => {
     const row = tables[type][name] || (tables[type][name] = {}, order[type].push(name), tables[type][name])
-    row[c.date] = perShare ? n : n / 1e7                              // ₹ crore, as Screener shows
+    row[date] = v
+  }
+  const tagOf = t => (Array.isArray(t) ? t[0] : t)
+  const signOf = t => (Array.isArray(t) ? t[1] : 1)
+  for (const [name, spec] of ITEMS) {
+    const [head, ...extra] = Array.isArray(spec) ? spec : [spec.first.find(t => facts.has(tagOf(t)))]
+    if (!head || !facts.has(tagOf(head))) continue
+    for (const [type, byDate] of Object.entries(facts.get(tagOf(head)))) {
+      for (const [date, v] of Object.entries(byDate)) {
+        put(type, name, date, extra.reduce((s, t) => s + signOf(t) * (facts.get(tagOf(t))?.[type]?.[date] ?? 0), signOf(head) * v))
+      }
+    }
+  }
+  // Every other figure as filed: a part of an item (PARTS), or a note stored alongside.
+  const itemTags = new Set(ITEMS.map(([, s]) => (Array.isArray(s) ? [s[0]] : s.first.map(tagOf))).flat())
+  const itemNames = new Set(ITEMS.map(([l]) => norm(l)))
+  for (const [tag, byType] of facts) {
+    if (itemTags.has(tag) && !PARTS[tag]) continue
+    // A note tag named like an item ("ExceptionalItems") must not overwrite it.
+    let name = PARTS[tag] || humanize(tag)
+    if (itemNames.has(norm(name))) name += ' (as filed)'
+    for (const [type, byDate] of Object.entries(byType)) {
+      for (const [date, v] of Object.entries(byDate)) put(type, name, date, v)
+    }
   }
 
   const TITLES = { income: 'Profit & Loss', quarterly: 'Quarterly results', balance: 'Balance Sheet', cashflow: 'Cash Flow' }
@@ -134,7 +174,7 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
       id: `xbrl-${type}`, sheet: 'XBRL', title: TITLES[type], basis, unit: 'crore', unitText: 'Converted from rupees to ₹ crore',
       type, fixedText: lines.join('\n'),
       readOpts: { exactOnly: true, unknownTo: '__other', sourceName: 'XBRL',
-        centralLabels: Object.values(FACE).map(norm), repoLabels: Object.values(PARTS).map(norm) },
+        centralLabels: ITEMS.map(([l]) => norm(l)), repoLabels: Object.values(PARTS).map(norm) },
     })
   }
   return { source: 'xbrl', company, basis, fileName, tables: out, ignored: 0 }
