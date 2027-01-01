@@ -206,7 +206,8 @@ export function runValuation(data, r, stage, sectorType, assumptions = {}) {
   if (isApplicable('evEbitda', modelMeta) && r.ebitda > 0 && r.shares && r.totalDebt != null) {
     const evEbBand = screenedPeerBand({ peers, metric: 'evEbitda', targetFin, eligibilityMetric: 'ev_ebitda' })
     const targetEvEb = evEbBand?.median ?? sectorEvEb
-    const impliedEV = r.ebitda * targetEvEb
+    // No peer or hand-set multiple: no row (0 × EBITDA + net cash isn't a valuation).
+    const impliedEV = targetEvEb > 0 ? r.ebitda * targetEvEb : NaN
     const impliedEq = impliedEV + r.cash - r.totalDebt
     const perShare  = impliedEq / r.shares
     if (perShare > 0) {
@@ -263,7 +264,7 @@ export function runValuation(data, r, stage, sectorType, assumptions = {}) {
   if (isApplicable('ps', modelMeta) && r.revenue > 0 && r.shares && r.totalDebt != null) {
     const psBand = screenedPeerBand({ peers, metric: 'evRevenue', targetFin, eligibilityMetric: 'ev_revenue' })
     const targetPs = psBand?.median ?? sectorPs
-    const impliedEV = r.revenue * targetPs
+    const impliedEV = targetPs > 0 ? r.revenue * targetPs : NaN
     const impliedEq = impliedEV + r.cash - r.totalDebt
     const perShare  = impliedEq / r.shares
     if (perShare > 0) {
