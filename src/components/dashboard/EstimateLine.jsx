@@ -51,7 +51,7 @@ export default function EstimateLine({ currency, state, which = 'market' }) {
           {isJustified && riskFree?.rate == null && (
             <span className="block text-[11px] text-slate-500 mt-1">
               {riskFree?.rate == null && !riskFree?.error
-                ? 'The risk-free rate needs an AI key — set one in the AI verdict panel.'
+                ? 'The risk-free rate is read from FRED (the published 10-year government bond yield) — tap refresh if it hasn\'t loaded.'
                 : riskFree?.note}
               {/* Manual retry rather than an automatic one. A failed fetch is
                   not retried on a timer: the rate moves a few basis points a

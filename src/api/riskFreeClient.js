@@ -30,9 +30,33 @@ export function getRiskFreeRate({ market = 'IN' } = {}) {
   return shape(loadLiveInput(keyFor(market)))
 }
 
-/** Explicit user-triggered refresh. */
-export function refreshRiskFreeRate({ market = 'IN', userKey = null } = {}) {
-  if (!userKey) { lastError = 'no Gemini key set'; emitLiveInputChange(); return getRiskFreeRate({ market }) }
+// The published yield from FRED (no AI, no key), fetched on its own when the
+// stored one is missing or over a week old.
+const FRED_EVERY_MS = 7 * 24 * 60 * 60 * 1000
+const fredTried = new Set()
+export async function autoRefreshRiskFree({ market = 'IN' } = {}) {
+  const v = loadLiveInput(keyFor(market))
+  if (v?.rate > 0 && v.source === 'fred' && Date.now() - (v.fetchedAt || 0) < FRED_EVERY_MS) return getRiskFreeRate({ market })
+  if (fredTried.has(market)) return getRiskFreeRate({ market })      // once per session
+  fredTried.add(market)
+  try {
+    const r = await fetch(`/api/riskfree?src=fred&market=${market}`)
+    const j = await r.json().catch(() => null)
+    if (r.ok && j?.rate > 0) { lastError = null; saveLiveInput(keyFor(market), j); emitLiveInputChange() }
+  } catch {}
+  return getRiskFreeRate({ market })
+}
+
+/** Explicit user-triggered refresh: FRED first, the AI lookup only if that fails. */
+export async function refreshRiskFreeRate({ market = 'IN', userKey = null } = {}) {
+  fredTried.delete(market)
+  const v0 = loadLiveInput(keyFor(market))
+  const fetched0 = v0?.fetchedAt
+  await autoRefreshRiskFree({ market })
+  const v = loadLiveInput(keyFor(market))
+  if (v?.source === 'fred' && v.fetchedAt !== fetched0) return getRiskFreeRate({ market })
+  if (v?.source === 'fred' && Date.now() - (v.fetchedAt || 0) < FRED_EVERY_MS) return getRiskFreeRate({ market })
+  if (!userKey) { lastError = 'FRED unavailable and no Gemini key set'; emitLiveInputChange(); return getRiskFreeRate({ market }) }
   return fetchRate(market, userKey, true)
 }
 

@@ -6,7 +6,7 @@ import { buildEstimate, buildJustifiedEstimate, scoreEstimate, sanityCheck } fro
 import { assessFromQuarterly, growthDriftSuggestion, quarterlyRowsFor } from '../engine/quarterlyBridge.js'
 import { fetchPeerCandidates } from '../api/peersClient.js'
 import { relativePerformance } from '../api/marketRegime.js'
-import { getRiskFreeRate, refreshRiskFreeRate } from '../api/riskFreeClient.js'
+import { getRiskFreeRate, refreshRiskFreeRate, autoRefreshRiskFree } from '../api/riskFreeClient.js'
 import { getEquityRiskPremium, refreshEquityRiskPremium } from '../api/erpClient.js'
 import { getAiKey } from '../utils/aiKey.js'
 import { peerBandFrom, detectRerating } from '../engine/rerating.js'
@@ -183,7 +183,7 @@ export function useEstimate(state, opts = {}) {
   const riskFreeShared = useSyncExternalStore(subscribeRiskFree, getRiskFreeSnapshot, getRiskFreeSnapshot)
   const erpShared = useSyncExternalStore(subscribeErp, getErpSnapshot, getErpSnapshot)
 
-  useEffect(() => { readLiveInputs(market) }, [market])
+  useEffect(() => { readLiveInputs(market); autoRefreshRiskFree({ market }) }, [market])
 
   // Click-only. Refetches whichever of rate / ERP is missing or stale (the rate
   // alone if neither is), so one button covers both without spending a call on

@@ -33,6 +33,21 @@ let cached = null      // { rate, asOf, market, fetchedAt }
 
 const TTL_MS = 30 * 24 * 60 * 60 * 1000   // a month; the rate moves slowly
 
+// FRED (St Louis Fed), free and keyless: the OECD's monthly India 10-year
+// government bond yield, and the daily US 10-year Treasury. The first choice —
+// a published series, not an AI lookup.
+const FRED = { IN: 'INDIRLTLT01STM', US: 'DGS10' }
+async function fromFred(market, bounds) {
+  const r = await fetch(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${FRED[market] || FRED.IN}`)
+  if (!r.ok) throw new Error(`FRED ${r.status}`)
+  const rows = (await r.text()).trim().split('\n').slice(1).map(l => l.split(','))
+    .filter(([d, v]) => d && v && v !== '.' && isFinite(Number(v)))
+  const [date, v] = rows[rows.length - 1] || []
+  const rate = Number(v)
+  if (!(rate >= bounds.min && rate <= bounds.max)) throw new Error('FRED value out of range')
+  return { rate, asOf: date.slice(0, 7), market, name: `${bounds.name} (FRED ${FRED[market] || FRED.IN})`, fetchedAt: Date.now(), source: 'fred' }
+}
+
 export default async function handler(req, res) {
   // Accepts POST (key in the body) or GET (server-key only). The key must never
   // travel in a query string on a cacheable GET — the URL is logged upstream and
@@ -41,6 +56,18 @@ export default async function handler(req, res) {
   const market = String(q.market || 'IN').toUpperCase()
   const bounds = BOUNDS[market] || BOUNDS.IN
   const force = q.force === '1' || q.force === true
+
+  // FRED first, no key involved; the AI lookup below only if it fails.
+  if (q.src === 'fred' || q.src == null) {
+    if (!checkOrigin(req, res)) return
+    try {
+      const out = await fromFred(market, bounds)
+      res.setHeader('Cache-Control', 's-maxage=21600, stale-while-revalidate=86400')
+      return res.status(200).json(out)
+    } catch (e) {
+      if (q.src === 'fred') return res.status(200).json({ rate: null, error: 'fred_failed', detail: e.message })
+    }
+  }
 
   if (!force && cached?.market === market && Date.now() - cached.fetchedAt < TTL_MS) {
     // Never cached at the CDN: the response depends on whether a key was sent,
