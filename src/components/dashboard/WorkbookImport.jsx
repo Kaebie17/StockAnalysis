@@ -81,6 +81,8 @@ export default function WorkbookImport({
       type: settings[t.id].type,
       rows: tagPastedRows(parsed[t.id].rows, settings[t.id].type, { scale: parsed[t.id].scale, ...originFor(settings[t.id].type, parsed[t.id]) }),
       lines: tagLineItems(parsed[t.id].lineItems, parsed[t.id].scale, originFor(settings[t.id].type, parsed[t.id])),
+      // The year to date, kept until the quarters it pins down are filled (quarterSplit resolveYtd).
+      ...(settings[t.id].type === 'quarterly' && spans.length ? { ytd: spans.map(sp => ytdOf(sp, parsed[t.id].scale, workbook.vintage)) } : {}),
     })), mode === 'replace', extras)
   }
 
@@ -268,6 +270,14 @@ export default function WorkbookImport({
       {nav}
     </div>
   )
+}
+
+// A year-to-date column in the app's units, for data.pendingYtd.
+function ytdOf(sp, scale, vintage) {
+  const row = {}
+  for (const [k, v] of Object.entries(sp.parsed.rows?.[0] || {})) row[k] = typeof v === 'number' && !PERIOD_KEYS.has(k) && !SKIP_SCALE.has(k) ? v * scale : v
+  const lines = (sp.parsed.lineItems || []).map(l => ({ ...l, values: Object.fromEntries(Object.entries(l.values || {}).map(([y, v]) => [y, l.unscaled ? v : v * scale])) }))
+  return { start: sp.start, end: sp.end, vintage, row, lines }
 }
 
 // A filing page whose date couldn't be read: nothing to file it under.

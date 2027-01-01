@@ -237,9 +237,14 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
       type, fixedText: lines.join('\n'), readOpts,
     })
   }
-  // Half-year, nine-month and full-year P&L, one column each, read as if a
-  // quarter ending on the span's end — split into quarters in the preview.
-  const spans = [...new Set(order.partial.flatMap(r => Object.keys(tables.partial[r])))].sort().map(key => {
+  // The latest period the filing reports — a later filing's comparatives
+  // carry restatements, so the later vintage wins (pasteParser figureWins).
+  const vintage = Object.values(ctx).map(c => c.date).sort().pop() || null
+  // The year to date (Apr–Sep, Apr–Dec, Apr–Mar), one column, read as if a
+  // quarter ending on its end — split into quarters (quarterSplit.js). Only
+  // the filing's own period: a comparative year may be restated, and the
+  // quarters it would be split against were not.
+  const spans = [...new Set(order.partial.flatMap(r => Object.keys(tables.partial[r])))].filter(k => k.endsWith(`|${vintage}`)).sort().map(key => {
     const [start, end] = key.split('|')
     const rows = order.partial.filter(r => tables.partial[r][key] != null)
     return { start, end, fixedText: ['\t' + label(end), ...rows.map(r => `${r}\t${fmt(tables.partial[r][key])}`)].join('\n'), readOpts }
@@ -261,8 +266,5 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
   // Related-party transactions (results / integrated filings list them one by one).
   const rpt = readRpt(xml)
   if (rpt) out.push({ id: 'xbrl-rpt', kind: 'rpt', sheet: 'XBRL', title: `Related-party transactions${rpt.asOf ? ` · ${rpt.asOf}` : ''}`, rpt })
-  // The latest period the filing reports — a later filing's comparatives
-  // carry restatements, so the later vintage wins (pasteParser figureWins).
-  const vintage = Object.values(ctx).map(c => c.date).sort().pop() || null
   return { source: 'xbrl', company, basis, fileName, tables: out, ignored: 0, note, vintage, spans }
 }

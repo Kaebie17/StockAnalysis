@@ -76,8 +76,34 @@ export function splitQuarters(q, spans, stored) {
         (y, v) => { if (!mine) lineItems.push(mine = { ...l, values: {} }); mine.values[y] = v })
     }
     if (made.size) notes.push(`Worked out: the ${[...made].join(', ')} quarter${made.size > 1 ? 's' : ''} (${span} less the other quarters' filings).`)
-    else if (stuck.size) notes.push(`The ${span} figures aren't split into quarters: no NSE/BSE filing in the app for ${covered.filter(y => stuck.has(y)).join(', ')}. Upload those quarters' results files; each gives its own quarter.`)
+    else if (stuck.size) notes.push(`The ${span} figures are kept until only one of ${covered.filter(y => stuck.has(y)).join(', ')} lacks an NSE/BSE filing; that quarter is then worked out and the ${span} figures deleted.`)
   }
   rows.sort((a, b) => Date.parse(`1 ${a.year}`) - Date.parse(`1 ${b.year}`))
   return { rows, lineItems, notes }
+}
+
+/**
+ * The stored year-to-date figures (data.pendingYtd, in the app's units),
+ * checked after every quarterly import: a quarter they now pin down is worked
+ * out, dated by the filing they came from; a span whose quarters all come from
+ * filings is deleted.
+ * @returns { rows, lines, pending } — tagged rows and lines to merge, spans still waiting
+ */
+export function resolveYtd(pending, stored) {
+  const rows = [], lines = [], left = []
+  for (const sp of pending || []) {
+    const out = splitQuarters({ rows: [], lineItems: [], scale: 1 },
+      [{ start: sp.start, end: sp.end, parsed: { rows: [sp.row], lineItems: sp.lines || [] } }], stored)
+    const tag = v => ({ value: v, status: 'pasted', formula: null, src: 'filing', vintage: sp.vintage })
+    for (const r of out.rows) {
+      rows.push(Object.fromEntries(Object.entries(r).map(([k, v]) => [k, STRUCT.has(k) ? v : tag(v)])))
+    }
+    for (const l of out.lineItems) lines.push({ ...l, values: Object.fromEntries(Object.entries(l.values).map(([y, v]) => [y, tag(v)])) })
+    // Done when every quarter of the span has a filing revenue (or the one worked out now).
+    const head = 'revenue' in sp.row ? 'revenue' : Object.keys(sp.row).find(k => !STRUCT.has(k))
+    const filed = y => out.rows.some(r => r.year === y && r[head] != null)
+      || (c => isReportedCell(c) && c.src === 'filing')(stored(y)?.[head])
+    if (!quarterEnds(sp.start, sp.end).every(filed)) left.push(sp)
+  }
+  return { rows, lines, pending: left }
 }

@@ -303,7 +303,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
             existingLines={t => (appState?.data?.customFields || []).filter(f => f.line && f.table === t)}
             onCancel={() => setWorkbook(null)}
             onApply={(items, replace, extras = []) => {
-              for (const it of items) onApplyAll(it.type, it.rows, { overwrite: replace, lines: it.lines })
+              for (const it of items) onApplyAll(it.type, it.rows, { overwrite: replace, lines: it.lines, ytd: it.ytd })
               for (const t of extras) t.kind === 'rpt'
                 ? setQualInputs({ arData: addRptRow(appState.arData, t.rpt) })
                 : applyHoldings(t)

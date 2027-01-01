@@ -1,6 +1,7 @@
 
 
 import { isReportedCell, figureWins, screenerVintages } from '../utils/pasteParser.js'
+import { resolveYtd } from '../utils/quarterSplit.js'
 import React, { createContext, useContext, useReducer, useCallback, useEffect, useRef } from 'react'
 import { fetchTicker } from '../api/orchestrator.js'
 import { normalize, applyDocFacts, migrateStoredData, migrateNormalizedTable } from '../engine/normalize.js'
@@ -293,9 +294,21 @@ export function reducer(s, a) {
       // SAME kind of Screener data, arriving later, and this case never set
       // it. That silently made every ticker built up via "Add History" un-
       // syncable: real pasted effort, sitting on one device forever.
-      const data = a.tableType === 'income'
+      let data = a.tableType === 'income'
         ? { ...s.data, reportedIncomeHistory: newHistory, customFields, source: 'merged', deepSource: 'screener' }
         : { ...s.data, [histKey]: newHistory, customFields, source: 'merged', deepSource: 'screener' }
+      // Filings' year-to-date figures, kept until they pin down a quarter no
+      // filing gave (Apr–Dec less Jun and Dec = Sep), then deleted (quarterSplit resolveYtd).
+      if (a.tableType === 'quarterly' && !a.fromYtd && (a.ytd?.length || data.pendingYtd?.length)) {
+        const spans = new Map((data.pendingYtd || []).map(p => [`${p.start}|${p.end}`, p]))
+        for (const p of a.ytd || []) spans.set(`${p.start}|${p.end}`, p)
+        const rowOf = Object.fromEntries(newHistory.map(r => [r.year, r]))
+        const res = resolveYtd([...spans.values()], y => rowOf[y])
+        data = { ...data, pendingYtd: res.pending }
+        if (res.rows.length || res.lines.length) {
+          return reducer({ ...s, data }, { type: 'MERGE_PASTED', tableType: 'quarterly', taggedRows: res.rows, lines: res.lines, overwrite: false, fromYtd: true })
+        }
+      }
       const computed = computeAll(data, s.assumptions, s.meAssumptions, s.scoreWeights, s.arData, { basis: data.basis })
       return { ...s, data, ...computed }
     }
@@ -1185,7 +1198,7 @@ export function AppProvider({ children }) {
   // { overwrite: true } to replace an already-populated field instead (see
   // MERGE_PASTED) — off by default everywhere this is called from.
   const applyPastedTable = useCallback((tableType, taggedRows, opts = {}) => {
-    dispatch({ type: 'MERGE_PASTED', tableType, taggedRows, overwrite: !!opts.overwrite, lines: opts.lines || [] })
+    dispatch({ type: 'MERGE_PASTED', tableType, taggedRows, overwrite: !!opts.overwrite, lines: opts.lines || [], ytd: opts.ytd || [] })
     }, [])
 
   const moveLine = useCallback((key, section, opts = {}) => {
