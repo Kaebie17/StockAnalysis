@@ -772,7 +772,7 @@ export function adjustedIntrinsicValue(data, r, valuation, assumptions = {}, adj
   const { termGrowth, projYears } = valuation.assumptions
   const ntG = assumptions.nearTermGrowth != null ? assumptions.nearTermGrowth : null
   const ntY = ntG != null ? (assumptions.nearTermYears || 5) : 0
-  const fadeYears = Math.min(projYears, Math.max(ntY + 1, adj.advantageYears))
+  const fadeYears = Math.min(projYears, Math.max(ntY + 1, adj.advantageYears ?? 5))
   const ev = waterfallDcfEV(data, wacc, termGrowth, projYears, ntG, ntY, fadeYears)
   if (ev == null) return null
   const value = (ev + (r.cash ?? 0) - (r.totalDebt ?? 0)) / r.shares

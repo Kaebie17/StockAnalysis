@@ -331,7 +331,9 @@ function deriveMoat({ roce, gm, om, config, costOfCapital = null, measure = 'ROC
   const marginOk = steadiness ? steadiness.ok : marginTrend === 'expanding' || marginTrend === 'stable'
 
   if (level == null) {
-    return { tier: 'None', veryWideEligible: false, source: 'computed',
+    // evidenced: false — no returns history to judge; the valuation leaves the
+    // moat out rather than reading this as "no moat" (valuationAdjust.js).
+    return { tier: 'None', evidenced: false, veryWideEligible: false, source: 'computed',
              evidence: [{ ok: false, text: `${measure} series unavailable — moat cannot be evidenced from returns.` }] }
   }
 
@@ -383,32 +385,37 @@ function rptReading(trend) {
   if (!filed.length) {                                   // only annual-report readings: one figure each
     const r = rows[rows.length - 1]
     const heavy = (r.pctOfRevenue ?? 0) > 10
-    return { present: true, level: r.pctOfRevenue, asOf: r.asOf, heavy,
+    return { present: true, measured: r.pctOfRevenue != null, level: r.pctOfRevenue, asOf: r.asOf, heavy,
+             text: r.pctOfRevenue == null ? `Related party: disclosed, but no figure to judge it by${r.asOf ? ` (${r.asOf})` : ''}` : undefined,
              concerns: heavy ? [{ level: 'moderate', text: `Related-party transactions ${r.pctOfRevenue}% of revenue` }] : [] }
   }
   const recent = filed.slice(-4), last = recent[recent.length - 1]
   const avg = k => { const v = recent.map(r => r[k]).filter(x => x != null); return v.length ? round(v.reduce((a, b) => a + b, 0) / v.length, 2) : null }
-  const out = last.outflowPct ?? 0
-  const buy = avg('purchasePct'), sell = avg('salePct'), trade = avg('tradePct') ?? 0, roy = avg('royaltyPct') ?? 0
+  // null = the filing didn't give what's needed (net worth, revenue) — not
+  // measured, never read as 0%.
+  const out = last.outflowPct ?? null
+  const buy = avg('purchasePct'), sell = avg('salePct'), trade = avg('tradePct'), roy = avg('royaltyPct') ?? 0
   const cheap = last.cheapLoans || []
+  const measured = out != null || trade != null || buy != null || sell != null
   const concerns = []
-  if (out > RPT.outflowPctNetWorth) concerns.push({ level: 'serious', text: `Money out to the group ${out}% of net worth` })
+  if (out != null && out > RPT.outflowPctNetWorth) concerns.push({ level: 'serious', text: `Money out to the group ${out}% of net worth` })
   if (buy != null || sell != null) {
     if ((buy ?? 0) > RPT.tradePctRevenue) concerns.push({ level: 'moderate', text: `Purchases from the group ${buy}% of revenue` })
     if ((sell ?? 0) > RPT.tradePctRevenue) concerns.push({ level: 'moderate', text: `Sales to the group ${sell}% of revenue` })
-  } else if (trade > RPT.tradePctRevenue) concerns.push({ level: 'moderate', text: `Trading with the group ${trade}% of revenue` })
+  } else if (trade != null && trade > RPT.tradePctRevenue) concerns.push({ level: 'moderate', text: `Trading with the group ${trade}% of revenue` })
   if (roy > RPT.royaltyPctRevenue) concerns.push({ level: 'moderate', text: `Royalty to the group ${roy}% of revenue` })
   if (cheap.length) concerns.push({ level: 'moderate', text: `Loans to ${cheap.map(c => `${c.counterparty} at ${round(c.ratePct, 1)}%`).join(', ')} — below market` })
   const span = recent.length > 1 ? `avg of ${recent.length} filings to ${last.asOf}` : last.asOf
   const parts = [
-    `money out to the group ${out}% of net worth`,
-    buy != null || sell != null ? `buys from it ${buy ?? 0}% and sells to it ${sell ?? 0}% of revenue` : `trading with it ${trade}% of revenue`,
+    out != null ? `money out to the group ${out}% of net worth` : 'money out to the group not measurable (no net worth in the filing)',
+    buy != null || sell != null ? `buys from it ${buy ?? 0}% and sells to it ${sell ?? 0}% of revenue`
+      : trade != null ? `trading with it ${trade}% of revenue` : 'trading not measurable (no revenue in the filing)',
     roy > 0 && `royalty ${roy}% of revenue`,
     cheap.length && `${cheap.length} loan${cheap.length > 1 ? 's' : ''} below market rate`,
     last.fundingClosing > 0 && `funding from it ${crore(last.fundingClosing)}${last.fundingSharePct != null ? `, ${last.fundingSharePct}% of borrowings` : ''} (not scored)`,
   ].filter(Boolean)
   return {
-    present: true, level: trade, asOf: last.asOf, heavy: concerns.length > 0,
+    present: true, measured, level: trade, asOf: last.asOf, heavy: concerns.length > 0,
     critical: concerns.some(c => c.level === 'serious'),  // leakage is the serious one
     concerns, fundingSharePct: last.fundingSharePct ?? null,
     text: `Related party: ${parts.join(' · ')} (${span})`,
@@ -539,7 +546,8 @@ function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSi
       promoterTrend.falling ? bad++ : promoterTrend.rising ? good++ : null
     }
     if (rptSignal) {
-      const ok = !rptSignal.heavy
+      // Nothing measurable in the filing: shown, not scored either way.
+      const ok = rptSignal.measured === false && !rptSignal.heavy ? null : !rptSignal.heavy
       const rptText = rptSignal.present === false
         ? 'No material related-party transactions'
         : rptSignal.text || `Related-party ${rptSignal.level != null ? rptSignal.level + '% of revenue' : 'disclosed'}${rptSignal.asOf ? ` · as of ${rptSignal.asOf}` : ''}`
@@ -549,7 +557,7 @@ function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSi
       // toward `good`. Made symmetric with the pledge check right above,
       // which already rewards a clean reading the same way it penalises a
       // bad one.
-      rptSignal.heavy ? (bad++, rptSignal.critical !== false && critical++) : good++
+      rptSignal.heavy ? (bad++, rptSignal.critical !== false && critical++) : ok === true ? good++ : null
     }
     if (!pledge) ev.push({ ok: null, text: '🔒 Promoter pledge pending: upload the NSE shareholding-pattern XBRL, or read an annual report' })
     if (!rptSignal) ev.push({ ok: null, text: '🔒 Related-party transactions pending: upload a results filing XBRL (NSE Results), or read an annual report' })

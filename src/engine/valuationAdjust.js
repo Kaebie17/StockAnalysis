@@ -24,9 +24,12 @@ export function moatGovernanceAdjustment(mq) {
   const moderate = concerns.filter(c => c.level === 'moderate').length
   const kePremiumPts = Math.min(KE_PREMIUM.cap, serious * KE_PREMIUM.serious + moderate * KE_PREMIUM.moderate)
   const moatTier = mq.moat.tier
+  // No returns history to judge the moat by: leave it out (the original fade
+  // stays) rather than reading missing data as "no moat".
+  const moatMeasured = mq.moat.evidenced !== false || mq.moat.source === 'override'
   return {
-    moatTier, qualityTier: mq.quality?.tier ?? null,
-    advantageYears: ADVANTAGE_YEARS[moatTier] ?? ADVANTAGE_YEARS.Narrow,
+    moatTier, moatMeasured, qualityTier: mq.quality?.tier ?? null,
+    advantageYears: moatMeasured ? (ADVANTAGE_YEARS[moatTier] ?? ADVANTAGE_YEARS.Narrow) : null,
     kePremiumPts, kePremium: kePremiumPts / 100,
     concerns,
     // What the governance premium could see — an unchecked item is not a clean one.
@@ -40,5 +43,6 @@ export function adjustmentLabel(adj) {
   const gov = adj.kePremiumPts > 0
     ? `+${adj.kePremiumPts}% cost of equity (${adj.concerns.map(c => c.text).join('; ')})`
     : 'no governance premium'
-  return `${adj.moatTier} moat → ${adj.advantageYears}-yr advantage period · ${gov}`
+  const moat = adj.advantageYears != null ? `${adj.moatTier} moat → ${adj.advantageYears}-yr advantage period` : 'moat not measurable — advantage period unchanged'
+  return `${moat} · ${gov}`
 }

@@ -1194,9 +1194,10 @@ function AdjustedLine({ cur, value, upside, base, detail, adj }) {
         </span>
       </div>
       <div className="text-[10px] text-slate-600 mt-0.5">{adjustmentLabel(adj)}{detail ? ` · ${detail}` : ''}</div>
-      {!(adj.checked.pledge && adj.checked.relatedParty) && (
+      {!(adj.checked.pledge && adj.checked.relatedParty && adj.checked.promoterHolding) && (
         <div className="text-[10px] text-neutral mt-0.5">
-          Governance only partly checked — {[!adj.checked.pledge && 'no pledge data', !adj.checked.relatedParty && 'no related-party data'].filter(Boolean).join(', ')}.
+          Governance only partly checked — {[!adj.checked.pledge && 'no pledge data', !adj.checked.relatedParty && 'no related-party data',
+            !adj.checked.promoterHolding && 'no shareholding history'].filter(Boolean).join(', ')}. Missing data adds no premium; it isn't a clean result.
         </div>
       )}
     </div>
