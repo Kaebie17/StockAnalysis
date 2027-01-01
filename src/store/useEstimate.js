@@ -284,8 +284,10 @@ export function useEstimate(state, opts = {}) {
     // the app applied automatically from a news item, which reads as though the
     // user had typed it.
     overrideLabel: overrideSourceLabel(revisions, 'growth'),
+    growthOverrideTrigger: overrideTrigger(revisions, 'growth'),
     marginOverride:   overrides.margin   ?? null,
     multipleOverride: overrides.multiple ?? null,
+    multipleMetric: overrideMetric(revisions),
     priceHistory:   state.data?.priceHistory   || [],
     incomeHistory:  rawIncomeHistory,
     balanceHistory: rawBalanceHistory,
@@ -429,7 +431,10 @@ export function useEstimate(state, opts = {}) {
 
   // Mechanical revision proposal from reported results — a fact, so it can
   // propose a NUMBER rather than asking for one. Still one tap, never silent.
-  const quarterlySuggestion = (!overrides.growth && guidanceAssessment)
+  // A revenue run-rate against the estimate's growth — only where that growth
+  // IS revenue growth. A lender's is book growth (ROE × retention), which its
+  // model already takes from the current year's profit run-rate.
+  const quarterlySuggestion = (!overrides.growth && guidanceAssessment && estimate?.model !== 'lender')
     ? growthDriftSuggestion(guidanceAssessment, estimate?.growth ?? null) : null
 
   // Items already applied, dismissed or deferred — so a handled headline doesn't
@@ -530,6 +535,21 @@ export function overrideSourceLabel(revisions = [], lever = 'growth') {
     case 'rerating':       return 'from a re-rating you accepted'
     default:               return 'set by you'
   }
+}
+
+/** The kind of multiple (pb, pe, ev-ebitda, ev-sales) the standing multiple override is, or null. */
+export function overrideMetric(revisions = []) {
+  const r = [...revisions].filter(x => x.lever === 'multiple' && (x.disposition === 'revised' || x.disposition === 'cleared'))
+    .sort((a, b) => b.createdAt - a.createdAt)[0]
+  return r?.disposition === 'revised' ? (r.metric || null) : null
+}
+
+/** What set the standing override for a lever ('quarterly-auto', 'news', 'manual'…), or null. */
+export function overrideTrigger(revisions = [], lever = 'growth') {
+  const r = [...revisions]
+    .filter(x => x.lever === lever && (x.disposition === 'revised' || x.disposition === 'cleared'))
+    .sort((a, b) => b.createdAt - a.createdAt)[0]
+  return !r || r.disposition === 'cleared' ? null : (r.trigger || 'manual')
 }
 
 export function activeOverrides(revisions = []) {

@@ -251,6 +251,22 @@ function twoStagePbMultiple({ roeStart, g1, r, years = STAGE_1_YEARS, terminalG 
  * Returns { roe, source } — `source` feeds the on-screen rationale so
  * which basis actually produced the number is never hidden.
  */
+// Lenders' and insurers' ROE moves with the credit (or claims) cycle: one
+// year's figure — a trough or a peak — isn't what the business earns. Their
+// valuation uses the through-the-cycle ROE: the median of the last five years.
+export const FINANCIAL_SECTORS = new Set(['bank', 'nbfc', 'insurance', 'financial'])
+export function throughCycleRoe(incomeHistory = [], basis, years = 5) {
+  const pts = (incomeHistory || []).filter(r => r && !r.synthetic)
+    .map(r => ({ year: r.year, roe: val(activeValue(r, 'roe', basis)) }))
+    .filter(p => p.roe != null && isFinite(p.roe))
+    .sort((a, b) => String(a.year).localeCompare(String(b.year)))
+    .slice(-years)
+  if (pts.length < 3) return null
+  const s = pts.map(p => p.roe).sort((a, b) => a - b)
+  const m = s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2
+  return { value: m, source: `through-cycle: ${pts.length}-year median, ${pts[0].year}–${pts[pts.length - 1].year}` }
+}
+
 export function determineROEStart({ data, basis, fallbackRoe, latestBalRow }) {
   const equity = val(activeValue(latestBalRow, 'totalEquity', basis))
   if (equity > 0) {
@@ -290,7 +306,8 @@ export function justifiedMultiples(ratioResult, opts = {}) {
   // for payoutPct below, which resolveAnnualRoe doesn't carry.
   const sgMethods = activeValue(latestIncJm, 'sustainableGrowth', opts.basis)?.methods
   const roeResolved = resolveAnnualRoe({ incomeHistory, balanceHistory, basis: opts.basis, ratioResult })
-  const roe = roeResolved.value
+  const cycle = FINANCIAL_SECTORS.has(opts.sectorType) ? throughCycleRoe(incomeHistory, opts.basis) : null
+  const roe = cycle?.value ?? roeResolved.value
   const payoutPct = sgMethods?.payoutPct ?? activeValue(latestIncJm, 'dividendPayout', opts.basis)?.value ?? R.dividendPayout?.value
     ?? averagePayoutPct(incomeHistory, {
     cashflowHistory: opts.cashflowHistory || [],
@@ -335,8 +352,8 @@ export function justifiedMultiples(ratioResult, opts = {}) {
   // current estimate; a fade set by the moat alone starts from the same
   // 3-year figures as the one-stage form, so the moat changes only how long
   // the returns last, not where they start.
-  let g1 = g, roeStartPct = roe, roeStartSource = advantageYears != null ? '3-year annual median' : null
-  if (twoStage && g >= r) {
+  let g1 = g, roeStartPct = roe, roeStartSource = cycle ? cycle.source : advantageYears != null ? '3-year annual median' : null
+  if (twoStage && g >= r && !cycle) {
     const started = determineROEStart({ data: { reportedIncomeHistory: incomeHistory, quarterlyHistory }, basis: opts.basis, fallbackRoe: roe, latestBalRow })
     roeStartPct = started.roe
     roeStartSource = started.source
@@ -370,7 +387,21 @@ export function justifiedMultiples(ratioResult, opts = {}) {
   // P/B — needs no payout, which is why it serves non-payers and lenders alike.
   // A company earning exactly its cost of equity is worth its book; the spread
   // between ROE and r is what justifies a premium.
-  if (roe != null) {
+  // Banks, lenders, insurers: the stable-growth P/B, (sustainable ROE − g) /
+  // (cost of equity − g), with the through-the-cycle ROE and long-term growth
+  // — how their book is valued (Damodaran, financial service firms). Their
+  // ROE×retention growth is a cycle position, not a rate held forever.
+  if (roe != null && cycle && r > terminalG) {
+    const pb = (roe / 100 - terminalG) / (r - terminalG)
+    if (pb > 0 && isFinite(pb)) {
+      forms.pb = {
+        multiple: round(pb, 2), basis: 'pb', tier: TIER.DERIVED, label: 'Justified P/B (stable growth)',
+        steps: [`(ROE ${round(roe, 1)}% − long-term growth ${round(terminalG * 100, 1)}%) / (cost of equity ${round(r * 100, 1)}% − ${round(terminalG * 100, 1)}%)`,
+          `ROE is the ${cycle.source} — a lender's ROE moves with the credit cycle, so one year's figure isn't what it earns`,
+          pb > 1 ? 'Earning above its cost of equity, so worth more than book.' : 'Earning below its cost of equity, so worth less than book.'],
+      }
+    }
+  } else if (roe != null) {
     const roeDec = roe / 100
     const pb = twoStage
       ? twoStagePbMultiple({ roeStart: roeStartPct, g1, r, years: stageYears, terminalG })

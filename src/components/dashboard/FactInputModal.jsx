@@ -86,7 +86,7 @@ export default function FactInputModal({ open, onClose, ctx, rerating, onCommit,
     setBusy(true)
     try {
       await onCommit({
-        lever: 'multiple',
+        lever: 'multiple', metric: rerating.metric || null,
         oldValue: rerating.band?.median ?? null,
         newValue: rerating.proposal.multiple,
         disposition: 'revised',

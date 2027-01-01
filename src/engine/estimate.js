@@ -649,8 +649,14 @@ export function measurePeDiagnostics(incomeHistory = [], basis = 'reported', pri
     peDispersion = peMedian > 0 ? peMAD / peMedian : null
   }
 
+  // Profitable years in a row up to the latest, and whether a loss came before
+  // them — the turnaround test (assessPeSuitability).
+  let profitStreak = 0
+  for (let i = rows.length - 1; i >= 0 && rows[i].eps > 0; i--) profitStreak++
+  const lossBeforeStreak = profitStreak < rows.length
+
   return {
-    totalYears, profitableYears: profitable.length, profitCoverage,
+    totalYears, profitableYears: profitable.length, profitCoverage, profitStreak, lossBeforeStreak,
     nearZeroYears: nearZeroCount, nearZeroFrequency,
     epsGrowthMAD, maxDrawdown, cycleCount, cycleFrequency,
     peMedian, peMAD, peDispersion, peSamples: peRatios.length,
@@ -714,7 +720,16 @@ export function assessPeSuitability(diagnostics) {
 
   const reasons = []
   let suitability = 'suitable'
-  if (profitCoverage < 0.5) {
+  const { profitStreak, lossBeforeStreak } = diagnostics || {}
+  // Turnaround: losses, then under two profitable years in a row. A trailing
+  // P/E on the first profit year after losses values a recovery that hasn't
+  // held yet; enterprise value on EBITDA is used until it has.
+  if (lossBeforeStreak && profitStreak < 2) {
+    suitability = 'unsuitable'
+    reasons.push(profitStreak === 0
+      ? 'The latest year was a loss — there are no earnings for a P/E to apply to.'
+      : 'Profitable only in the latest year, after losses — a turnaround; P/E is used once it has two profitable years in a row.')
+  } else if (profitCoverage < 0.5) {
     suitability = 'unsuitable'
     reasons.push(`Only ${profitableYears} of ${totalYears} years were profitable — too little P/E history to anchor a valuation on.`)
   } else if (profitCoverage < 0.7 || nearZeroFrequency >= 0.3 || recurringCyclicalEvidence
@@ -840,9 +855,19 @@ export function assessEbitdaSuitability(diagnostics) {
  * at the profit it keeps — that IS the growth mechanism, not an assumption
  * layered on top of one.
  */
+// Revisions worked out from revenue (a results run-rate, a news item's hit to
+// sales): a lender's book doesn't grow at its revenue rate, so they don't apply.
+const REVENUE_TRIGGERS = new Set(['quarterly-auto', 'quarterly-manual', 'quarterly', 'news-auto', 'news'])
+// An accepted re-rating is a multiple of one kind (P/B, P/E, EV/EBITDA…): it
+// applies only to the model priced on that kind. Older ones, saved without
+// their kind, still apply.
+const ownMultiple = (v, metric, own) => (v != null && (!metric || metric === own) ? v : null)
+
 export function buildLenderEstimate(ratioResult, opts = {}) {
-  const { priceHistory = [], incomeHistory = [], balanceHistory = [], years = 1,
-          multipleOverride = null, growthOverride = null, basis } = opts
+  const { priceHistory = [], incomeHistory = [], balanceHistory = [], years = 1, basis } = opts
+  const multipleOverride = ownMultiple(opts.multipleOverride, opts.multipleMetric, 'pb')
+  const revenueRevision = opts.growthOverride != null && REVENUE_TRIGGERS.has(opts.growthOverrideTrigger)
+  const growthOverride = revenueRevision ? null : (opts.growthOverride ?? null)
   const price = ratioResult?.price
   const bps = ratioResult?.ratios?.bookPerShare?.value ?? ratioResult?.bookPerShare
   // roe/payout are table-native — read off the latest real row directly,
@@ -965,6 +990,8 @@ export function buildLenderEstimate(ratioResult, opts = {}) {
     degraded.push(`Payout from the ${round(histPayout, 0)}% average this company has paid, not the latest year`)
   if (thinDispersion)
     degraded.push('Spread width from a thinner-than-usual sample of trading days')
+  if (revenueRevision)
+    degraded.push(`A revenue-growth revision (${round(opts.growthOverride * 100, 1)}%, ${opts.overrideLabel || 'applied'}) is not used: a lender's book grows at ROE × retention`)
 
   return {
     ok: true, model: 'lender',
@@ -1123,7 +1150,8 @@ export function averagePayout(history = []) {
  */
 export function buildCyclicalEstimate(ratioResult, opts = {}) {
   const { incomeHistory = [], priceHistory = [], balanceHistory = [], years = 1,
-          multipleOverride = null, growthOverride = null, peerBand = null, basis } = opts
+          growthOverride = null, peerBand = null, basis } = opts
+  const multipleOverride = ownMultiple(opts.multipleOverride, opts.multipleMetric, 'pe')
   const price = ratioResult?.price
   // revenue/eps/netProfit read off the SAME resolved incomeHistory the
   // mid-cycle decomposition below already uses, rather than a separately-
@@ -1294,8 +1322,9 @@ export function buildCyclicalEstimate(ratioResult, opts = {}) {
  * matching numerator because the debt funding those assets is part of the price.
  */
 export function buildEvEbitdaEstimate(ratioResult, opts = {}) {
-  const { years = 1, multipleOverride = null, growthOverride = null, peerBand = null, basis,
+  const { years = 1, growthOverride = null, peerBand = null, basis,
           incomeHistory = [], balanceHistory = [] } = opts
+  const multipleOverride = ownMultiple(opts.multipleOverride, opts.multipleMetric, 'ev-ebitda')
   const price = ratioResult?.price
   // ebitda/eps/netProfit/totalDebt/cash are all table-native — read off the
   // latest real row directly, falling back to ratioResult when the table
@@ -1456,8 +1485,9 @@ export function buildEvEbitdaEstimate(ratioResult, opts = {}) {
  * weak, but a number with a stated basis beats no number at all.
  */
 export function buildEvSalesEstimate(ratioResult, opts = {}) {
-  const { years = 1, peerBand = null, multipleOverride = null, growthOverride = null,
+  const { years = 1, peerBand = null, growthOverride = null,
           basis, incomeHistory = [], balanceHistory = [] } = opts
+  const multipleOverride = ownMultiple(opts.multipleOverride, opts.multipleMetric, 'ev-sales')
   const price = ratioResult?.price
   // revenue/totalDebt/cash are table-native, read off the latest real row
   // directly, falling back to ratioResult when the table can't resolve one
@@ -2079,7 +2109,6 @@ export function buildEstimate(ratioResult, opts = {}) {
   const {
     guidedGrowth = null, guidedMargin = null, guidanceFiscalYear = null,
     guidanceExpired = false, growthOverride = null, marginOverride = null,
-    multipleOverride = null,
     priceHistory = [], incomeHistory: rawIncomeHistory = [], balanceHistory: rawBalanceHistory = [],
     peerBand = null, peerWeight = 0, years = 1, basis: normBasis = 'reported',
   } = opts
@@ -2090,6 +2119,7 @@ export function buildEstimate(ratioResult, opts = {}) {
   // no matter which method this ticker ends up using.
   const { income: incomeHistory, balance: balanceHistory } = resolveHistoryBasis(rawIncomeHistory, rawBalanceHistory, normBasis)
   const resolvedOpts = { ...opts, incomeHistory, balanceHistory }
+  const multipleOverride = ownMultiple(opts.multipleOverride, opts.multipleMetric, 'pe')
 
   // Lenders take the book-and-ROE path. The margin chain below describes a
   // manufacturer's P&L and produces a badly low number for a bank, whose

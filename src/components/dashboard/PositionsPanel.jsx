@@ -8,7 +8,7 @@ import { buildEstimate } from '../../engine/estimate.js'
 import { assessFromQuarterly, quarterlyRowsFor } from '../../engine/quarterlyBridge.js'
 import { fetchMarketRegime } from '../../api/marketRegime.js'
 import { getCached, getCachedAge, FINANCIALS_TTL, loadExitPlanForTicker, listRevisions } from '../../utils/db.js'
-import { activeOverrides } from '../../store/useEstimate.js'
+import { activeOverrides, overrideTrigger, overrideMetric } from '../../store/useEstimate.js'
 import { fetchQuotes } from '../../api/quotesClient.js'
 import { analyzeMany } from '../../store/analyzeTicker.js'
 import { evaluateTriggers, suggestLevels } from '../../engine/exitTriggers.js'
@@ -392,8 +392,10 @@ function Holding({ agg, price, analysis, isLive, state, regime, totalValue, tota
       guidedGrowth: (isLive && state.assumptions?.nearTermGrowth != null
         && isFinite(state.assumptions.nearTermGrowth)) ? state.assumptions.nearTermGrowth : null,
       growthOverride:   overrides.growth   ?? null,
+      growthOverrideTrigger: overrideTrigger(revisions, 'growth'),
       marginOverride:   overrides.margin   ?? null,
       multipleOverride: overrides.multiple ?? null,
+      multipleMetric: overrideMetric(revisions),
       priceHistory:   analysis.data?.priceHistory   || [],
       incomeHistory:  rawIncomeHistory,
       balanceHistory: rawBalanceHistory,

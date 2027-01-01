@@ -97,10 +97,17 @@ export function assessFromQuarterly(quarterlyData, opts = {}) {
   const annualByFy = complete
     .map(fy => ({ year: fy, revenue: byFy.get(fy).reduce((s, r) => s + r.revenue, 0) }))
     .sort((a, b) => a.year - b.year)
-  const annualGrowthHistory = []
+  let annualGrowthHistory = []
   for (let i = 1; i < annualByFy.length; i++) {
     annualGrowthHistory.push(annualByFy[i].revenue / annualByFy[i - 1].revenue - 1)
   }
+  // The annual table usually reaches much further back than the quarters
+  // pasted (Screener: 13 quarters, 12 years) — its growth record is used
+  // when longer, rather than a flat threshold for want of history.
+  const annualRevs = (opts.incomeHistory || []).filter(r => r && !r.synthetic).sort((a, b) => String(a.year).localeCompare(String(b.year)))
+    .map(r => val(activeValue(r, 'revenue', opts.basis))).filter(v => v > 0)
+  const fromAnnual = annualRevs.slice(1).map((v, i) => v / annualRevs[i] - 1)
+  if (fromAnnual.length > annualGrowthHistory.length) annualGrowthHistory = fromAnnual
 
   const assessment = assessGuidance(opts.guidance, current, {
     modelGrowth: opts.modelGrowth ?? null,

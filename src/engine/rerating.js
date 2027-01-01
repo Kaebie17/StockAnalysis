@@ -190,7 +190,12 @@ export function detectRerating(priceHistory = [], incomeHistory = [], band = nul
   // A known cause removes the waiting period entirely. Requiring 90 days after a
   // regulator restricts a business line, or after results reset what the company
   // earns, is waiting for confirmation of something already confirmed.
-  const cause = opts.cause || null
+  // A cause explains the move only if the multiple was still inside its range
+  // shortly before it (60 days: results and news reach the app after the
+  // event). One that left the range months before the cause didn't move on it.
+  const causeGraceMs = 60 * DAY
+  const cause = opts.cause && (opts.cause.at == null || (sinceMs != null && sinceMs >= opts.cause.at - causeGraceMs))
+    ? opts.cause : null
   if (!cause && heldMonths < MIN_MONTHS_UNEXPLAINED) {
     return { detected: false, current: round(median), band, heldDays, thin: thinReading,
              reason: `Outside its range for ${Math.round(heldDays)} days with nothing explaining it — ` +
