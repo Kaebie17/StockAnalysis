@@ -601,6 +601,35 @@ export function readTable(text, tableType, opts = {}) {
 }
 
 /** Line items ready for MERGE_PASTED: values scaled (except % / per-share) and tagged. */
+/**
+ * What an import's lines add up to, per item and period, for the preview:
+ * { [item]: { [year]: value } }. A total line wins; a child item (COGS) adds
+ * into its parent (Expenses). Values as filed (unscaled).
+ */
+export function itemsFromLines(lineItems) {
+  const out = {}
+  const lines = (lineItems || []).filter(l => l.section && l.section !== OTHER && METRICS[l.section])
+  for (const l of lines) {
+    for (const [y, v] of Object.entries(l.values || {})) {
+      if (v == null) continue
+      const cell = ((out[l.section] ||= {})[y] ||= { parts: 0, total: null })
+      if (l.role === 'total') cell.total = v
+      else cell.parts += (l.sign ?? 1) * v
+    }
+  }
+  const flat = Object.fromEntries(Object.entries(out).map(([k, ys]) =>
+    [k, Object.fromEntries(Object.entries(ys).map(([y, c]) => [y, c.total ?? c.parts]))]))
+  for (const [parent, kids] of Object.entries(CHILD_PARTS)) {
+    for (const kid of kids) {
+      for (const [y, v] of Object.entries(flat[kid] || {})) {
+        if (out[parent]?.[y]?.total != null) continue
+        ;(flat[parent] ||= {})[y] = (flat[parent][y] || 0) + v
+      }
+    }
+  }
+  return flat
+}
+
 export function tagLineItems(lineItems, scale = 1) {
   return (lineItems || []).map(({ values, ...def }) => ({
     ...def,

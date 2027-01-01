@@ -109,6 +109,7 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
     (stated[m[2]] ||= {})[m[1]] = m[3].trim()
   }
   const ctx = {}
+  const partial = new Set()                                         // half-year / nine-month periods
   for (const m of xml.matchAll(/<(?:xbrli:)?context\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/(?:xbrli:)?context>/g)) {
     const body = m[2]
     if (/explicitMember|typedMember/.test(body)) continue          // a segment or breakdown, not the statement
@@ -120,6 +121,7 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
     const days = (Date.parse(end) - Date.parse(start)) / 864e5
     const kind = days > 350 && days < 380 ? 'annual' : days > 85 && days < 95 ? 'quarter' : null
     if (kind) ctx[m[1]] = { kind, date: end.trim() }
+    else if (days > 95 && days < 350) partial.add(`${label(start.trim().slice(0, 7) + '-01')} – ${label(end.trim())}`)
   }
 
   const text = (tag) => unescape(xml.match(new RegExp(`<[\\w-]+:${tag}\\b[^>]*>([^<]*)<`))?.[1] || '') || null
@@ -178,6 +180,9 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
     }
   }
 
+  // The company's year end (Mar 31 unless the filing says otherwise).
+  const fyEnd = (xml.match(/<[\w-]+:DateOfEndOfFinancialYear\b[^>]*>(\d{4}-\d{2}-\d{2})</)?.[1] || '0000-03-31').slice(5)
+  const interim = new Set()
   const TITLES = { income: 'Profit & Loss', quarterly: 'Quarterly results', balance: 'Balance Sheet', cashflow: 'Cash Flow' }
   const out = []
   for (const type of ['income', 'quarterly', 'balance', 'cashflow']) {
@@ -186,7 +191,13 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
     const dates = [...new Set(rows.flatMap(r => Object.keys(tables[type][r])))].sort()
     // Balance sheet: only the dates most figures are given for (an opening
     // balance for one or two items isn't a year of balance sheet).
-    const keep = type === 'balance' ? dates.filter(d => rows.filter(r => tables[type][r][d] != null).length >= Math.min(10, rows.length / 3)) : dates
+    // Balance sheet: the app keeps one per financial year, so only year-end
+    // dates (a results filing's Sep balance sheet is not FY26's), and only
+    // dates most figures are given for (an opening balance isn't a year).
+    const keep = type === 'balance'
+      ? dates.filter(d => d.slice(5) === fyEnd && rows.filter(r => tables[type][r][d] != null).length >= Math.min(10, rows.length / 3))
+      : dates
+    if (type === 'balance') for (const d of dates) if (d.slice(5) !== fyEnd) interim.add(label(d))
     if (!keep.length) continue
     const fmt = v => (v == null ? '' : String(Math.round(v * 100) / 100))
     const lines = ['\t' + keep.map(label).join('\t'), ...rows
@@ -199,5 +210,13 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
         centralLabels: ITEMS.map(([l]) => norm(l)), repoLabels: Object.values(PARTS).map(norm) },
     })
   }
-  return { source: 'xbrl', company, basis, fileName, tables: out, ignored: 0 }
+  // What the filing has that the app's tables don't hold, said on the preview.
+  const left = [
+    interim.size && `the balance sheet at ${[...interim].join(', ')}`,
+    partial.size && `the ${[...partial].join(', ')} figures (P&L and cash flow)`,
+  ].filter(Boolean)
+  const note = left.length
+    ? `Not imported: ${left.join(' and ')}. The app keeps the balance sheet and cash flow by financial year and the P&L by year and quarter.`
+    : null
+  return { source: 'xbrl', company, basis, fileName, tables: out, ignored: 0, note }
 }

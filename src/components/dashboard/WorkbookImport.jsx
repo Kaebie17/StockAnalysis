@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { tagPastedRows, SKIP_SCALE } from '../../utils/pasteParser.js'
-import { readTable, tagLineItems } from '../../engine/sections.js'
+import { readTable, tagLineItems, itemsFromLines } from '../../engine/sections.js'
 import { tableToText, UNITS, TYPES } from '../../utils/workbookImport.js'
 import { METRICS } from '../../engine/metrics.js'
 import LineSummary from './LineSummary.jsx'
@@ -40,7 +40,16 @@ export default function WorkbookImport({
       return row[f] != null && ex ? Math.abs((row[f] * scale) / ex) : null
     }).filter(x => x > 0).sort((a, b) => a - b) : []
     const ratio = ratios.length ? ratios[Math.floor(ratios.length / 2)] : null
-    return [t.id, { ...r, scale, ratio }]
+    // Items the filing doesn't state but its lines add up to (a lender's
+    // Expenses), shown in the preview as the app will build them.
+    const built = itemsFromLines(r.lineItems)
+    const rows = (r.rows || []).map(row => {
+      const add = {}
+      for (const [k, ys] of Object.entries(built)) if (row[k] == null && ys[row.year] != null) add[k] = ys[row.year]
+      return { ...row, ...add }
+    })
+    const fromLines = new Set(Object.keys(built).filter(k => (r.rows || []).some(row => row[k] == null && built[k][row.year] != null)))
+    return [t.id, { ...r, previewRows: rows, fromLines, scale, ratio }]
   }))
 
   const included = tables.filter(t => t.kind !== 'holdings' && settings[t.id].type !== 'skip' && (parsed[t.id]?.matchedCount > 0 || parsed[t.id]?.lineItems?.length > 0))
@@ -96,6 +105,7 @@ export default function WorkbookImport({
     return (
       <div className="space-y-3">
         {steps}
+        {workbook.note && <p className="text-[11px] text-slate-500">{workbook.note}</p>}
         <div className="text-xs text-slate-400">
           {workbook.company ? <>From <span className="text-slate-200">{workbook.company}</span>. </> : null}
           {workbook.ignored > 0 && `${workbook.ignored} other table${workbook.ignored === 1 ? '' : 's'} had no recognisable rows and ${workbook.ignored === 1 ? 'is' : 'are'} left out.`}
@@ -161,6 +171,7 @@ export default function WorkbookImport({
     return (
       <div className="space-y-3">
         {steps}
+        {workbook.note && <p className="text-[11px] text-slate-500">{workbook.note}</p>}
         <div className="text-xs">
           <div className="text-slate-200 font-medium">{t.title}</div>
           <div className="text-slate-500">{t.sheet}</div>
@@ -181,7 +192,8 @@ export default function WorkbookImport({
     )
   }
   const r = parsed[t.id]
-  const fields = r ? [...new Set(r.rows.flatMap(row => Object.keys(row)))].filter(k => !PERIOD_KEYS.has(k) && r.rows.some(row => row[k] != null)) : []
+  const prow = r?.previewRows || r?.rows || []
+  const fields = r ? [...new Set(prow.flatMap(row => Object.keys(row)))].filter(k => !PERIOD_KEYS.has(k) && prow.some(row => row[k] != null)) : []
   const shown = v => (v == null ? null : v)
   const unitsOff = r?.ratio != null && (r.ratio > 5 || r.ratio < 0.2)
   const offBy = unitsOff ? Math.round(Math.log10(r.ratio)) : 0
@@ -189,6 +201,7 @@ export default function WorkbookImport({
   return (
     <div className="space-y-3">
       {steps}
+      {workbook.note && <p className="text-[11px] text-slate-500">{workbook.note}</p>}
       <div className="text-xs">
         <div className="text-slate-200 font-medium">{t.title || t.sheet}</div>
         <div className="text-slate-500">
@@ -239,24 +252,29 @@ export default function WorkbookImport({
           <table className="w-max min-w-full text-xs">
             <thead><tr className="border-b border-navy-700">
               <th className="text-left py-1 text-slate-500 sticky left-0 bg-navy-900 pr-2 min-w-[11rem]">Field ({display.label})</th>
-              {r.rows.map(row => <th key={row.year} className="text-right py-1 text-slate-500 px-2 whitespace-nowrap">{row.year}</th>)}
+              {prow.map(row => <th key={row.year} className="text-right py-1 text-slate-500 px-2 whitespace-nowrap">{row.year}</th>)}
             </tr></thead>
             <tbody>
               {fields.map(f => (
                 <tr key={f} className="border-b border-navy-800/50">
-                  <td className="py-1 text-slate-300 sticky left-0 bg-navy-900 pr-2">{METRICS[f]?.label || f}</td>
-                  {r.rows.map((row, i) => {
+                  <td className="py-1 text-slate-300 sticky left-0 bg-navy-900 pr-2">
+                    {METRICS[f]?.label || f}
+                    {r.fromLines?.has(f) && <span className="text-[10px] text-slate-500"> · from its lines</span>}
+                  </td>
+                  {prow.map((row, i) => {
                     const v = shown(row[f])
                     const abs = v == null ? null : (SKIP_SCALE.has(f) ? v : v * r.scale)
                     const ex = existingVal(s.type, row.year, f)
-                    const kept = ex != null && mode !== 'replace' && existingIsPasted(s.type, row.year, f)
-                    const replacing = ex != null && !kept && abs != null && Math.abs(ex - abs) > Math.abs(ex) * 1e-6
+                    // Same figure the app already has (to rounding): nothing changes.
+                    const same = ex != null && abs != null && Math.abs(ex - abs) <= Math.max(Math.abs(ex) * 0.005, SKIP_SCALE.has(f) ? 0.01 : display.value * 0.5)
+                    const kept = !same && ex != null && mode !== 'replace' && existingIsPasted(s.type, row.year, f)
+                    const replacing = !same && ex != null && !kept && abs != null
                     const out = abs == null ? null : (SKIP_SCALE.has(f) ? abs : abs / display.value)
                     return (
                       <td key={i} className="text-right py-1 px-2 font-mono whitespace-nowrap"
                         title={ex != null ? `App has ${(SKIP_SCALE.has(f) ? ex : ex / display.value).toLocaleString('en-IN', { maximumFractionDigits: 2 })}${kept ? ' (from an earlier paste — kept under Gap fill)' : ''}` : ''}>
                         {out == null ? <span className="text-slate-600">—</span>
-                          : <span className={kept ? 'text-slate-600 line-through' : replacing ? 'text-accent' : 'text-white'}>
+                          : <span className={same ? 'text-slate-400' : kept ? 'text-slate-600 line-through' : replacing ? 'text-accent' : 'text-white'}>
                               {out.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
                             </span>}
                       </td>
@@ -266,7 +284,7 @@ export default function WorkbookImport({
               ))}
             </tbody>
           </table>
-          <p className="text-[10px] text-slate-600 mt-1">White = new · accent = replaces a different value · struck through = kept (Gap fill keeps earlier pastes).</p>
+          <p className="text-[10px] text-slate-600 mt-1">White = new · grey = same as the app has · accent = replaces a different value · struck through = not imported, Gap fill keeps the app's figure (hover to see it).</p>
         </div>
       )}
       {nav}
