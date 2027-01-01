@@ -55,7 +55,9 @@ const BUILTIN_PARTS = {
       ['Change in inventory', -1]],
     expenses: ['Employee benefits expense', 'Employee benefit expense', 'Employee benefits expenses', 'Employee cost',
       'Employee costs', 'Power and fuel', 'Other mfr. exp', 'Other manufacturing expenses', 'Manufacturing cost',
-      'Selling and admin', 'Selling and administration expenses', 'Other expenses', 'Other cost'],
+      'Selling and admin', 'Selling and administration expenses', 'Other expenses', 'Other cost',
+      'Fees and commission expense', 'Impairment on financial instruments', 'Net loss on fair value changes',
+      'Net loss on derecognition of financial instruments under amortised cost category'],
     revenue: ['Sale of products', 'Sale of goods', 'Sale of services', 'Income from services',
       'Other operating revenue', 'Other operating revenues', 'Other operating income',
       'Revenue from contracts with customers', 'Contract revenue', 'Export sales', 'Domestic sales'],
@@ -259,7 +261,7 @@ export function layoutFor(tableType) {
 // companies' tables hold the same thing under the same item.
 export const DEFINITIONS = {
   revenue: 'Revenue from operations: sales of products and services plus other operating revenue. Excludes other (non-operating) income.',
-  expenses: 'Operating expenses before interest, depreciation and exceptional items: COGS, employee cost, power and fuel, manufacturing, selling, admin and other expenses.',
+  expenses: 'Operating expenses before interest, depreciation and exceptional items: COGS, employee cost, power and fuel, manufacturing, selling, admin and other expenses. For lenders also fees and commission expense and impairment on financial instruments (credit cost).',
   cogs: 'Cost of materials consumed + purchases of stock-in-trade + change in inventories of finished goods, WIP and stock-in-trade.',
   otherIncome: 'Non-operating income: interest, dividends, gains on investments, rent, forex gains, write-backs. Excludes exceptional items.',
   exceptionalItems: 'One-off items before tax, plus profit or loss from discontinued operations.',
@@ -273,7 +275,7 @@ export const DEFINITIONS = {
   eps: 'Basic EPS, continuing and discontinued operations together.',
   equityCapital: 'Paid-up equity share capital.',
   reserves: 'Other equity: all reserves and surplus of the owners. Excludes non-controlling interest.',
-  totalDebt: 'All borrowings, long and short term, current maturities, lease liabilities and preference capital.',
+  totalDebt: 'All borrowings, long and short term, current maturities, lease liabilities and preference capital. For lenders also debt securities, subordinated liabilities and deposits.',
   fixedAssets: 'Net block: property, plant and equipment, right-of-use assets, goodwill and other intangibles. Excludes CWIP and investments.',
   cash: 'Cash and cash equivalents plus other bank balances (deposits).',
   tradeReceivables: 'Trade receivables, current and non-current, net of loss allowance.',
@@ -592,7 +594,7 @@ export function placementNote(f) {
 // opts.unknownTo: where a line the repository doesn't know goes — OTHER for a
 // filing whose note lines mostly feed nothing (XBRL), instead of Unplaced.
 export function readTable(text, tableType, opts = {}) {
-  const parsed = parsePastedTable(text, tableType, { parts: partLabels(tableType), exactOnly: !!opts.exactOnly,
+  const parsed = parsePastedTable(text, tableType, { parts: partLabels(tableType), exactOnly: !!opts.exactOnly, minPeriods: opts.minPeriods,
     centralLabels: opts.centralLabels ? new Set(opts.centralLabels) : null })
   const lineItems = parsed.rejected ? [] : placeLines(pctToAmounts(parsed, tableType), tableType, opts)
   return { ...parsed, lineItems, placement: placementSummary(lineItems) }

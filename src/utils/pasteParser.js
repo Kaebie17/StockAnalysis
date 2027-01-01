@@ -211,7 +211,8 @@ export function parsePastedTable(text, tableType, opts = {}) {
   let shape = { ok: true }
 
   const isQuarterly = tableType === 'quarterly'
-  const { headerIdx, colKinds, colMonths, years, dataColYears } = detectYearHeader(lines, isQuarterly)
+  // opts.minPeriods: a filing may carry one period only (a results filing's quarter).
+  const { headerIdx, colKinds, colMonths, years, dataColYears } = detectYearHeader(lines, isQuarterly, opts.minPeriods || 2)
   if (headerIdx === -1) {
     warnings.push('Could not detect year headers in the pasted text. Years may be misaligned — please verify in the preview below.')
   }

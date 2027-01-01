@@ -36,7 +36,7 @@ const ITEMS = [
   // Added to net profit to reach the owners' profit: the minorities' share, negated.
   ['Minority share', { first: [['ProfitOrLossAttributableToNonControllingInterests', -1], ['ProfitLossAttributableToNonControllingInterests', -1]] }],
   ['Share of profit of associates', ['ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod']],
-  ['EPS', { first: ['BasicEarningsLossPerShare', 'BasicEarningsLossPerShareFromContinuingOperations'] }],
+  ['EPS', { first: ['BasicEarningsLossPerShare', 'BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations', 'BasicEarningsLossPerShareFromContinuingOperations'] }],
   ['Equity share capital', ['EquityShareCapital']],
   ['Other equity', ['OtherEquity']],
   ['Equity attributable to owners', ['EquityAttributableToOwnersOfParent']],
@@ -45,10 +45,16 @@ const ITEMS = [
   ['Equity and liabilities', ['EquityAndLiabilities']],
   // Net block: tangible, right-of-use and intangible assets. CWIP is apart.
   ['Fixed Assets', ['PropertyPlantAndEquipment', 'RightOfUseAssets', 'Goodwill', 'OtherIntangibleAssets']],
+  // Results filings (and lenders' statements) file one total; the annual
+  // report's current + non-current, listed after, wins where both exist.
+  ['Trade receivables', ['TradeReceivables']],
   ['Trade receivables', ['TradeReceivablesCurrent', 'TradeReceivablesNoncurrent']],
   // Cash and bank balances: deposits with banks count as cash.
   ['Cash Equivalents', ['CashAndCashEquivalents', 'BankBalanceOtherThanCashAndCashEquivalents']],
+  ['Trade payables', ['TotalOutstandingDuesOfMicroEnterpriseAndSmallEnterprise', 'TotalOutstandingDuesOfCreditorsOtherThanMicroEnterpriseAndSmallEnterprise']],
   ['Trade payables', ['TradePayablesCurrent', 'TradePayablesNoncurrent']],
+  // Lenders' statements: all borrowed money, whatever the instrument.
+  ['Borrowings', ['Borrowings', 'DebtSecurities', 'SubordinatedLiabilities', 'Deposits']],
   ['Inventories', ['Inventories']],
   ['Total current assets', ['CurrentAssets']],
   ['Total current liabilities', ['CurrentLiabilities']],
@@ -71,12 +77,18 @@ const PARTS = {
   AdvanceReceivedFromCustomers: 'Advance received from customers',
   BorrowingsNoncurrent: 'Borrowings (non-current)',
   BorrowingsCurrent: 'Borrowings (current)',
+  // Lenders' operating costs: commissions paid and credit cost.
+  FeesAndCommissionExpense: 'Fees and commission expense',
+  ImpairmentOnFinancialInstruments: 'Impairment on financial instruments',
+  NetLossOnFairValueChanges: 'Net loss on fair value changes',
+  NetLossOnDerecognitionOfFinancialInstrumentsUnderAmortisedCostCategory: 'Net loss on derecognition of financial instruments under amortised cost category',
   CashAndCashEquivalents: 'Cash and cash equivalents',
   BankBalanceOtherThanCashAndCashEquivalents: 'Bank balances other than cash and cash equivalents',
 }
 const norm = s => s.toLowerCase().replace(/[^a-z0-9]/g, '')
 const PER_SHARE = /EarningsLossPerShare|PerShare$/
-const CASH_FLOW = /ClassifiedAs(Operating|Investing|Financing)Activities|^CashFlows|^Adjustments|^IncreaseDecreaseIn|^Proceeds|^Repayments|^Payments|^Purchase|^Dividends(Paid|Received)|^IncomeTaxes(Paid|Refund)|^Interest(Paid|Received)|^EffectOfExchangeRate|^NetCashFlows/
+const BASIC_EPS = /^BasicEarningsLossPerShare(FromContinuingAndDiscontinuedOperations|FromContinuingOperations)?$/
+const CASH_FLOW = /ClassifiedAs(Operating|Investing|Financing)Activities|^CashFlows|^Adjustments|^IncreaseDecreaseIn|^Proceeds|^Repayments|^Payments|^Purchase(?!sOfStockInTrade)|^Dividends(Paid|Received)|^IncomeTaxes(Paid|Refund)|^Interest(Paid|Received)|^EffectOfExchangeRate|^NetCashFlows/
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const label = d => `${MON[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}`
 const humanize = tag => tag.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
@@ -89,12 +101,19 @@ export function isXbrl(text) {
 
 /** @returns workbook for WorkbookImport: { source:'xbrl', company, basis, tables, fileName } */
 export function readXbrl(xml, fileName = 'XBRL filing') {
+  // Results filings state each context's period as facts too, and those are
+  // right where the context's own dates are not (the full-year context "FourD"
+  // is dated like the quarter).
+  const stated = {}
+  for (const m of xml.matchAll(/<[\w-]+:DateOf(Start|End)OfReportingPeriod\b[^>]*contextRef="([^"]+)"[^>]*>([^<]+)</g)) {
+    (stated[m[2]] ||= {})[m[1]] = m[3].trim()
+  }
   const ctx = {}
   for (const m of xml.matchAll(/<(?:xbrli:)?context\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/(?:xbrli:)?context>/g)) {
     const body = m[2]
     if (/explicitMember|typedMember/.test(body)) continue          // a segment or breakdown, not the statement
-    const start = body.match(/<(?:xbrli:)?startDate>([^<]+)</)?.[1]
-    const end = body.match(/<(?:xbrli:)?endDate>([^<]+)</)?.[1]
+    const start = stated[m[1]]?.Start || body.match(/<(?:xbrli:)?startDate>([^<]+)</)?.[1]
+    const end = stated[m[1]]?.End || body.match(/<(?:xbrli:)?endDate>([^<]+)</)?.[1]
     const inst = body.match(/<(?:xbrli:)?instant>([^<]+)</)?.[1]
     if (inst) { ctx[m[1]] = { kind: 'instant', date: inst.trim() }; continue }
     if (!start || !end) continue
@@ -118,7 +137,7 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
     if (!isFinite(n) || raw.trim() === '') continue
     const perShare = PER_SHARE.test(tag)
     if (!perShare && !/^INR$/i.test(unit)) continue                  // shares, percentages, other currencies
-    if (perShare && !/^BasicEarningsLossPerShare(FromContinuingOperations)?$/.test(tag)) continue
+    if (perShare && !BASIC_EPS.test(tag)) continue
     const type = c.kind === 'instant' ? 'balance' : c.kind === 'quarter' ? 'quarterly' : CASH_FLOW.test(tag) ? 'cashflow' : 'income'
     if (!facts.has(tag)) facts.set(tag, {})
     const byType = facts.get(tag)
@@ -152,6 +171,9 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
     let name = PARTS[tag] || humanize(tag)
     if (itemNames.has(norm(name))) name += ' (as filed)'
     for (const [type, byDate] of Object.entries(byType)) {
+      // A line filed as zero throughout says nothing (a lender's cost of
+      // materials), and as a part it would make COGS 0 instead of absent.
+      if (Object.values(byDate).every(v => v === 0)) continue
       for (const [date, v] of Object.entries(byDate)) put(type, name, date, v)
     }
   }
@@ -173,7 +195,7 @@ export function readXbrl(xml, fileName = 'XBRL filing') {
     out.push({
       id: `xbrl-${type}`, sheet: 'XBRL', title: TITLES[type], basis, unit: 'crore', unitText: 'Converted from rupees to ₹ crore',
       type, fixedText: lines.join('\n'),
-      readOpts: { exactOnly: true, unknownTo: '__other', sourceName: 'XBRL',
+      readOpts: { exactOnly: true, unknownTo: '__other', sourceName: 'XBRL', minPeriods: 1,
         centralLabels: ITEMS.map(([l]) => norm(l)), repoLabels: Object.values(PARTS).map(norm) },
     })
   }
