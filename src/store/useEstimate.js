@@ -324,7 +324,7 @@ export function useEstimate(state, opts = {}) {
     if (!band) reratingUnsupportedReason = 'Not enough matched price/financial history to measure an EV band for this company.'
   } else if (rrModel === 'lender') {
     reratingMetric = 'pb'
-    const pbRaw = pbBand(state?.data?.priceHistory || [], state?.data?.balanceHistory || [], rawIncomeHistory, {})
+    const pbRaw = pbBand(state?.data?.priceHistory || [], state?.data?.balanceHistory || [], rawIncomeHistory, { regime: false })
     band = pbRaw || null
   } else {
     const bandRaw = forwardPeBand(state?.data?.priceHistory || [], rawIncomeHistory, { normBasis: basis })

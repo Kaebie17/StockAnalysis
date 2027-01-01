@@ -400,6 +400,27 @@ export function forwardPeBand(priceHistory = [], incomeHistory = [], opts = {}) 
  * `getApplicableModels` already excludes P/E-style models for lenders in the
  * valuation layer; this brings the estimate into line.
  */
+/**
+ * Has the market repriced the stock? When the last 6 months' median multiple
+ * sits outside the long-run range (15th–85th percentile of every day), that
+ * range describes a stock the market no longer prices — the last 12 months'
+ * are used instead. @returns { values, note } or null (no regime change)
+ */
+export function recentRegime(obs, { recentMonths = 6, windowMonths = 12 } = {}) {
+  if (!obs?.length) return null
+  const tEnd = Math.max(...obs.map(o => o.t))
+  const all = obs.map(o => o.m).sort((a, b) => a - b)
+  const q = p => all[Math.min(all.length - 1, Math.floor(p * all.length))]
+  const recent = obs.filter(o => o.t >= tEnd - recentMonths * 30 * DAY_MS).map(o => o.m).sort((a, b) => a - b)
+  if (recent.length < 60) return null
+  const med = recent[Math.floor(recent.length / 2)]
+  const lo = q(0.15), hi = q(0.85)
+  if (med >= lo && med <= hi) return null
+  const values = obs.filter(o => o.t >= tEnd - windowMonths * 30 * DAY_MS).map(o => o.m)
+  return { values, note: `the last ${windowMonths} months — its multiple has stayed ${med < lo ? 'below' : 'above'} its long-run ${round(lo, 1)}–${round(hi, 1)}× range for ${recentMonths}+ months, so the market has repriced it` }
+}
+const DAY_MS = 86400000
+
 export function pbBand(priceHistory = [], balanceHistory = [], incomeHistory = [], opts = {}) {
   const { fyEndMonth = 3 } = opts
   const closes = (priceHistory || [])
@@ -436,17 +457,23 @@ export function pbBand(priceHistory = [], balanceHistory = [], incomeHistory = [
   }
   if (bpsByYear.size === 0) return null
 
-  const ratios = []
+  const obs = []   // { t, m } — each close over that year's book
+  const lastYear = Math.max(...bpsByYear.keys())
   for (const [y, bps] of bpsByYear) {
     if (!(bps > 0)) continue
-    const end = Date.UTC(y, fyEndMonth, 0)
+    // The latest year's book also stands for every close since its year end
+    // (until the next year's book arrives) — those closes are today's market.
+    const end = y === lastYear ? Infinity : Date.UTC(y, fyEndMonth, 0)
     const start = Date.UTC(y - 1, fyEndMonth, 1)
     for (const c of closes) {
       if (c.t < start || c.t > end) continue
       const pb = c.close / bps
-      if (pb > 0) ratios.push(pb)
+      if (pb > 0) obs.push({ t: c.t, m: pb })
     }
   }
+  // opts.regime: false for the re-rating check, which compares today against the long-run range.
+  const regime = opts.regime === false ? null : recentRegime(obs)
+  const ratios = regime ? regime.values : obs.map(o => o.m)
   // Same relative outlier filter as forwardPeBand, for the same reason: a
   // fixed absolute ceiling (this used to be a flat 0.2-12x) is a judgement
   // about what the market is allowed to pay that has no basis, and would
@@ -459,7 +486,7 @@ export function pbBand(priceHistory = [], balanceHistory = [], incomeHistory = [
   const ps = percentileSpread(cleaned, { preferredSamples: 100 })
   if (!ps) return null
   return { low: round(ps.low, 2), median: round(ps.median, 2), high: round(ps.high, 2),
-           samples: ps.count,
+           samples: ps.count, regime: regime ? regime.note : null,
            // Real data, computed regardless — a band from fewer than 100
            // pooled daily observations is disclosed as thin, not hidden.
            thin: ps.thin,
@@ -514,17 +541,20 @@ export function evMultipleBand(priceHistory = [], incomeHistory = [], balanceHis
   }
   if (byYear.size === 0) return null
 
-  const ratios = []
+  const obs = []
+  const lastYear = Math.max(...byYear.keys())
   for (const [y, { shares, denom, netDebt }] of byYear) {
-    const end = Date.UTC(y, fyEndMonth, 0)
+    // Closes since the latest year end count against the latest year (pbBand).
+    const end = y === lastYear ? Infinity : Date.UTC(y, fyEndMonth, 0)
     const start = Date.UTC(y - 1, fyEndMonth, 1)
     for (const c of closes) {
       if (c.t < start || c.t > end) continue
       const ev = c.close * shares + netDebt
       const m = ev / denom
-      if (m > 0) ratios.push(m)
+      if (m > 0) obs.push({ t: c.t, m })
     }
   }
+  const ratios = obs.map(o => o.m)
   const cleaned = filterRelativeOutliers(ratios, { multiple: OUTLIER_MULTIPLE, minKeep: 20 })
   const ps = percentileSpread(cleaned, { preferredSamples: 100 })
   if (!ps) return null
@@ -960,7 +990,7 @@ export function buildLenderEstimate(ratioResult, opts = {}) {
       excl.push(`${band.excludedNegativeEquityYears} negative-equity year${band.excludedNegativeEquityYears === 1 ? '' : 's'} (P/B undefined)`)
     if (band.excludedLossYears > 0)
       excl.push(`${band.excludedLossYears} loss year${band.excludedLossYears === 1 ? '' : 's'} (share count undeterminable)`)
-    multipleLabel = `its own P/B range (${band.samples} days)` +
+    multipleLabel = (band.regime ? `its P/B over ${band.regime} (${band.samples} days)` : `its own P/B range (${band.samples} days)`) +
       (excl.length ? ` (excludes ${excl.join(', ')})` : '')
     thinDispersion = !!band.thin
   } else if (currentPb > 0) {

@@ -105,8 +105,9 @@ export default function SummaryStrip({ onExpand, expanded, detail }) {
           badge={valuation.signal}
           onExpand={() => onExpand('valuation')}
           isExpanded={expanded === 'valuation'}>
-            {valuation.primaryModel != null && price ? (
+            {price ? (
             <div className="space-y-1">
+              {valuation.primaryModel != null ? <>
               <div className={`text-xl font-bold font-mono ${signalColor(valuation.signal)}`}>
                 {valuation.signal.replace('_', ' ')}
               </div>
@@ -119,6 +120,10 @@ export default function SummaryStrip({ onExpand, expanded, detail }) {
                 <div className="text-[11px] text-slate-500 -mt-0.5">
                   via {valuation.primaryModel.name}
                 </div>
+              )}
+              </> : (
+                // Fair Value is relative to peers only; the other estimates stand without it.
+                <div className="text-xs text-slate-400">Fair value: <span className="text-slate-500">needs 3 confirmed peers</span></div>
               )}
               <div className="text-xs text-slate-400">
                 <EstimateLine currency={state.data?.currency} state={state} which="justified" />
