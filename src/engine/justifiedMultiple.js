@@ -395,7 +395,7 @@ export function justifiedMultiples(ratioResult, opts = {}) {
     const pb = (roe / 100 - terminalG) / (r - terminalG)
     if (pb > 0 && isFinite(pb)) {
       forms.pb = {
-        multiple: round(pb, 2), basis: 'pb', tier: TIER.DERIVED, label: 'Justified P/B (stable growth)',
+        multiple: round(pb, 2), basis: 'pb', tier: TIER.DERIVED, label: 'Justified P/B (stable growth)', stableGrowth: true,
         steps: [`(ROE ${round(roe, 1)}% − long-term growth ${round(terminalG * 100, 1)}%) / (cost of equity ${round(r * 100, 1)}% − ${round(terminalG * 100, 1)}%)`,
           `ROE is the ${cycle.source} — a lender's ROE moves with the credit cycle, so one year's figure isn't what it earns`,
           pb > 1 ? 'Earning above its cost of equity, so worth more than book.' : 'Earning below its cost of equity, so worth less than book.'],

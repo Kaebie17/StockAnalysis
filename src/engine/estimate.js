@@ -1997,7 +1997,8 @@ export function buildJustifiedEstimate(ratioResult, opts = {}) {
   // run), so they don't have this instability at all.
   const rr_ = jm.requiredReturn?.r
   const gapFraction = (rr_ > 0) ? (rr_ - jm.growth.g) / rr_ : null
-  if (chosen && !jm.twoStage && gapFraction != null && gapFraction < 0.1) {
+  // The stable-growth P/B divides by (required return − long-term growth), not this.
+  if (chosen && !chosen.stableGrowth && !jm.twoStage && gapFraction != null && gapFraction < 0.1) {
     return { ok: false, model: 'justified',
              note: `Growth (${jm.growth.gPct}%) is too close to the required return ` +
                    `(${round(jm.requiredReturn.r * 100, 1)}%) for a stable ${FORM_NAMES[form]} — ` +

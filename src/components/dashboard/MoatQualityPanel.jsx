@@ -110,7 +110,7 @@ export default function MoatQualityPanel({ open, onClose }) {
           margins, cash conversion or leverage */}
       {metrics.isLender ? (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-          <Metric label="ROE (median)" tier={TIER.DERIVED} val={pctTxt(metrics.roe.median)} sub={metrics.roe.hitRate != null ? `${metrics.roe.hitRate}% yrs` : null} />
+          <Metric label="ROE (median)" tier={TIER.DERIVED} val={pctTxt(metrics.roe.median)} sub={metrics.roe.hits != null ? `${metrics.roe.hits} of ${metrics.roe.n} yrs` : null} />
           <Metric label="ROA (latest)" tier={TIER.DERIVED} val={metrics.roa != null ? `${metrics.roa}%` : '—'} />
           <Metric label="Gross NPA" tier={TIER.DERIVED} val={metrics.npa?.gross != null ? `${metrics.npa.gross}%` : '—'}
             sub={npaMove(metrics.npa?.gross, metrics.npa?.grossYearAgo, metrics.npa?.asOf)} />
@@ -120,14 +120,14 @@ export default function MoatQualityPanel({ open, onClose }) {
         </div>
       ) : (
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-        <Metric label="ROCE (median)" tier={TIER.DERIVED} val={pctTxt(metrics.roce.median)} sub={metrics.roce.hitRate != null ? `${metrics.roce.hitRate}% yrs ≥ thr` : null} />
+        <Metric label="ROCE (median)" tier={TIER.DERIVED} val={pctTxt(metrics.roce.median)} sub={metrics.roce.hits != null ? `${metrics.roce.hits} of ${metrics.roce.n} yrs ≥ thr` : null} />
         <Metric label={metrics.grossMargin.median != null ? (metrics.grossMargin.derived ? 'Gross margin (docs)' : 'Gross margin') : 'Op. margin'}
           tier={metrics.grossMargin.median != null ? (metrics.grossMargin.estimated ? TIER.ASSUMED : TIER.DERIVED) : TIER.DERIVED}
           method={metrics.grossMargin.estimated ? 'estimated from documents' : metrics.grossMargin.derived ? 'from documents' : null}
           val={metrics.grossMargin.median != null ? (metrics.grossMargin.trend || '—') : (metrics.opMargin.trend || '—')}
           sub={metrics.grossMargin.median != null ? pctTxt(metrics.grossMargin.median)
             : (metrics.opMargin.median != null ? `${pctTxt(metrics.opMargin.median)} · gross n/a` : 'gross n/a')} />
-        <Metric label="ROE (median)" tier={TIER.DERIVED} val={pctTxt(metrics.roe.median)} sub={metrics.roe.hitRate != null ? `${metrics.roe.hitRate}% yrs` : null} />
+        <Metric label="ROE (median)" tier={TIER.DERIVED} val={pctTxt(metrics.roe.median)} sub={metrics.roe.hits != null ? `${metrics.roe.hits} of ${metrics.roe.n} yrs` : null} />
         <Metric label="FCF conversion" tier={TIER.DERIVED} val={pctTxt(metrics.fcfConv, 0)} />
         <Metric label="Leverage (D/E)" tier={TIER.DERIVED} val={numTxt(metrics.de, 2)} />
         <Metric label="Coverage" tier={TIER.DERIVED} val={metrics.icr != null ? `${numTxt(metrics.icr, 1)}×` : '—'} />

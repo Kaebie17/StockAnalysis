@@ -205,10 +205,13 @@ function buildSeries(data, r) {
 const index = rows => Object.fromEntries((rows || []).map(r => [r.year, r]))
 const pct = (a, b) => (b ? (a / b) * 100 : null)
 
+// Years out of n a consistency rule needs (hitPct of them, rounded up).
+const yearsNeeded = (n, hitPct) => Math.ceil(n * hitPct / 100 - 1e-9)
+
 // ── stats ─────────────────────────────────────────────────────────────────────
 function summarize(arr, hitThreshold = null) {
   const a = (arr || []).filter(x => typeof x === 'number' && isFinite(x))
-  if (!a.length) return { n: 0, median: null, mean: null, last: null, hitRate: null, stability: null, trend: null }
+  if (!a.length) return { n: 0, median: null, mean: null, last: null, hitRate: null, hits: null, stability: null, trend: null }
   const mean = a.reduce((s, x) => s + x, 0) / a.length
   const sorted = [...a].sort((x, y) => x - y)
   const m = Math.floor(sorted.length / 2)
@@ -216,12 +219,13 @@ function summarize(arr, hitThreshold = null) {
   const variance = a.reduce((s, x) => s + (x - mean) ** 2, 0) / a.length
   const stdev = Math.sqrt(variance)
   const stability = mean !== 0 ? Math.max(0, 1 - Math.min(1, stdev / Math.abs(mean))) : null
-  const hitRate = hitThreshold != null ? a.filter(x => x >= hitThreshold).length / a.length * 100 : null
+  const hits = hitThreshold != null ? a.filter(x => x >= hitThreshold).length : null
+  const hitRate = hits != null ? hits / a.length * 100 : null
   const slope = ols(a)
   const rel = mean !== 0 ? (slope * a.length) / Math.abs(mean) : 0
   const trend = rel > MQ_CONFIG.marginTrendEps ? 'expanding' : rel < -MQ_CONFIG.marginTrendEps ? 'contracting' : 'stable'
   return { n: a.length, median: round(median, 1), mean: round(mean, 1), last: round(a[a.length - 1], 1),
-           hitRate: hitRate == null ? null : Math.round(hitRate), stability: round(stability, 2), trend }
+           hitRate: hitRate == null ? null : Math.round(hitRate), hits, stability: round(stability, 2), trend }
 }
 
 function ols(a) {
@@ -347,14 +351,14 @@ function deriveMoat({ roce, gm, om, config, costOfCapital = null, measure = 'ROC
   if (!consistentConfirmed) {
     ev.push({ ok: null, text: `Only ${roce.n} year${roce.n === 1 ? '' : 's'} of ${measure} history — too few to confirm consistency` })
   } else {
-    ev.push({ ok: consistent >= rc.hitPct, text: `${measure} ≥ ${round(floor, 1)}% in ${consistent}% of years` })
+    ev.push({ ok: roce.hits >= yearsNeeded(roce.n, rc.hitPct), text: `${measure} ≥ ${round(floor, 1)}% in ${roce.hits} of ${roce.n} years (needs ${yearsNeeded(roce.n, rc.hitPct)})` })
   }
   ev.push({ ok: marginOk, text: steadiness ? steadiness.text : `Gross/operating margin ${marginTrend || 'n/a'}` })
 
   let tier, veryWideEligible = false
-  if (consistentConfirmed && level >= rc.wide && consistent >= rc.hitPct && marginOk) {
+  if (consistentConfirmed && level >= rc.wide && roce.hits >= yearsNeeded(roce.n, rc.hitPct) && marginOk) {
     tier = 'Wide'
-    if (level >= rc.veryWide && consistent >= 90 && gm.trend !== 'contracting' && marginOk) {
+    if (level >= rc.veryWide && roce.hits >= yearsNeeded(roce.n, 90) && gm.trend !== 'contracting' && marginOk) {
       veryWideEligible = true   // numbers qualify; needs qualitative overlay to elevate
     }
   } else if (level >= floor) {
@@ -461,9 +465,9 @@ function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSi
   // WACC isn't available.
   if (roe.median != null) {
     const weakFloor = costOfCapital ?? config.roe.ok
-    const strong = roe.median >= config.roe.high && (roe.hitRate == null || roe.hitRate >= config.roe.hitPct)
+    const strong = roe.median >= config.roe.high && (roe.hits == null || roe.hits >= yearsNeeded(roe.n, config.roe.hitPct))
     const weak = roe.median < weakFloor
-    ev.push({ ok: strong ? true : weak ? false : null, text: `ROE median ${roe.median}%${roe.hitRate != null ? `, ${roe.hitRate}% of yrs ≥ ${round(weakFloor, 1)}%` : ''}` })
+    ev.push({ ok: strong ? true : weak ? false : null, text: `ROE median ${roe.median}%${roe.hits != null ? `, ≥ ${round(weakFloor, 1)}% in ${roe.hits} of ${roe.n} years` : ''}` })
     strong ? good++ : (weak ? bad++ : null)
   }
   // FCF conversion — skipped for financials too: a lender's loan book grows out
