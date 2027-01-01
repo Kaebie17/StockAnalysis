@@ -15,9 +15,9 @@
  *   interest coverage, dilution (implied shares = netProfit ÷ eps per year).
  * Not computable from current data (flagged, never faked):
  *   liquidity (no current assets/liabilities in history), market-share trend.
- * GATED — folded in ONLY when BOTH Screener holdings paste AND annual report are
- * present (opts.bothPresent === true):
- *   promoter-pledge trend, promoter-holding trend, related-party transactions.
+ * Governance — each once its own data is in: promoter pledge (shareholding
+ * filing or a document), promoter-holding trend (holdings), related-party
+ * transactions (an annual report read).
  *
  * Very Wide requires a QUALITATIVE overlay (regulatory monopoly / network effect /
  * insurmountable scale) that numbers can't grade — so the engine flags
@@ -27,7 +27,7 @@
 
 import { activeValue } from './dataQuality.js'
 import { latestRealRow } from './formulas.js'
-import { latest, hasContent } from './reconcileDocs.js'
+import { latest } from './reconcileDocs.js'
 
 // ── tunable thresholds (surface in ScoringStudio later) ───────────────────────
 export const MQ_CONFIG = {
@@ -62,9 +62,6 @@ export function assessMoatQuality(data, ratioResult, opts = {}) {
     costOfCapital = null,
   } = opts
 
-  // Gate: enough data to be meaningful = promoter holdings present AND at least
-  // one document has contributed intelligence.
-  const bothPresent = !!(holdings?.promoterSeries?.length && hasContent(arData))
 
   const series = buildSeries(data, ratioResult)
   const flags = []
@@ -107,19 +104,17 @@ export function assessMoatQuality(data, ratioResult, opts = {}) {
   flags.push('liquidity_unavailable')      // no current assets/liabilities in data
   flags.push('market_share_unavailable')   // not in any current source
 
-  // Gated governance signals (strict: promoter holdings + document intelligence).
-  let pledge = null, promoterTrend = null, rptSignal = null
-  if (bothPresent) {
-    const lp = latest(arData.pledgeTrend)
-    pledge = lp ? { last: round(lp.pct, 1), asOf: lp.asOf, high: lp.pct > 20, dir: pledgeDir(arData.pledgeTrend) } : null
-    promoterTrend = trendSignal(holdings?.promoterSeries)
-    const lr = latest(arData.rptTrend)
-    rptSignal = lr
-      ? { present: true, level: lr.pctOfRevenue, asOf: lr.asOf, heavy: (lr.pctOfRevenue ?? 0) > 10 }
-      : { present: false, heavy: false }
-  } else {
-    flags.push('governance_locked')        // needs Screener holdings + a document
-  }
+  // Governance signals, each as soon as its own data is in: pledge from a
+  // shareholding filing or a document, promoter trend from holdings,
+  // related-party from an annual report that has been read.
+  const lp = latest(arData?.pledgeTrend)
+  const pledge = lp ? { last: round(lp.pct, 1), asOf: lp.asOf, high: lp.pct > 20, dir: pledgeDir(arData.pledgeTrend) } : null
+  const promoterTrend = holdings?.promoterSeries?.length ? trendSignal(holdings.promoterSeries) : null
+  const lr = latest(arData?.rptTrend)
+  const rptSignal = lr
+    ? { present: true, level: lr.pctOfRevenue, asOf: lr.asOf, heavy: (lr.pctOfRevenue ?? 0) > 10 }
+    : arData?.lastDoc ? { present: false, heavy: false } : null
+  if (!pledge || !rptSignal) flags.push('governance_locked')
 
   // ── MOAT tier (ROCE level+consistency + margin trend) ───────────────────────
   const moat = deriveMoat({ roce, gm, om, config, costOfCapital })
@@ -131,7 +126,7 @@ export function assessMoatQuality(data, ratioResult, opts = {}) {
 
   // ── QUALITY tier (your High/Medium/Low table) ───────────────────────────────
   const quality = deriveQuality({
-    roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSignal, bothPresent, config,
+    roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSignal, config,
     sectorType, costOfCapital, npa: npaSignal(data),
   })
 
@@ -139,7 +134,7 @@ export function assessMoatQuality(data, ratioResult, opts = {}) {
   const implication = implicationFor(moat.tier, quality.tier)
 
   return {
-    gated: bothPresent,
+    gated: !!(pledge && rptSignal),        // every governance check has its data
     moat,
     quality,
     implication,
@@ -336,7 +331,7 @@ function npaSignal(data) {
 // starts eating into capital; above 6% is a stressed book.
 const NPA = { netStrong: 1, netWeak: 3, netCritical: 6, grossStrong: 3, grossWeak: 6, trendPts: 0.2 }
 
-function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSignal, bothPresent, config,
+function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSignal, config,
                           sectorType = null, costOfCapital = null, npa = null }) {
   const ev = []
   let good = 0, bad = 0, critical = 0
@@ -421,8 +416,8 @@ function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSi
     ev.push({ ok: buyback ? true : diluting ? false : null, text: `Share count ${dilution.trend}${dilution.pct != null ? ` (${dilution.pct > 0 ? '+' : ''}${dilution.pct}%)` : ''}` })
     buyback ? good++ : (diluting ? bad++ : null)
   }
-  // Gated governance (only when both sources present)
-  if (bothPresent) {
+  // Governance — each check runs once its own data is in.
+  {
     if (pledge) {
       const ok = !pledge.high && pledge.dir !== 'rising'
       ev.push({ ok, text: `Promoter pledge ${pledge.last}% (${pledge.dir})${pledge.asOf ? ` · as of ${pledge.asOf}` : ''}` })
@@ -441,8 +436,8 @@ function deriveQuality({ roe, fcfConv, de, icr, incRoce, dilution, pledge, rptSi
       // bad one.
       rptSignal.heavy ? (bad++, critical++) : good++
     }
-  } else {
-    ev.push({ ok: null, text: '🔒 Promoter pledge & related-party pending Screener holdings + annual report' })
+    if (!pledge) ev.push({ ok: null, text: '🔒 Promoter pledge pending: upload the NSE shareholding-pattern XBRL, or read an annual report' })
+    if (!rptSignal) ev.push({ ok: null, text: '🔒 Related-party transactions pending: read an annual report' })
   }
 
   // Low used to trigger on a flat `bad >= 2` regardless of how many signals

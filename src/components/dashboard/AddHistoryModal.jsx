@@ -6,6 +6,8 @@ import WorkbookImport from './WorkbookImport.jsx'
 import { splitScreenerPage, screenerWorkbook } from '../../utils/screenerPage.js'
 import { bookmarkletFor } from '../../utils/bookmarklet.js'
 import { readXbrl, isXbrl } from '../../utils/xbrlImport.js'
+import { readShp, isShp } from '../../utils/shpImport.js'
+import { addPledgeRow } from '../../engine/reconcileDocs.js'
 import { expandHints as expandersFor, METRICS } from '../../engine/metrics.js'
 import { parseHoldings } from '../../engine/parseHoldings.js'
 import { useApp } from '../../store/AppContext.jsx'
@@ -112,9 +114,17 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
     if (!file) return
     setXlsxNote(null)
     try {
-      // An NSE/BSE XBRL filing (.xml) — two years of statements and their notes.
-      if (/\.xml$/i.test(file.name)) {
+      // An NSE/BSE XBRL filing (.xml) — two years of statements and their notes,
+      // or a shareholding pattern (.xml, or the exchange's inline .html).
+      if (/\.(xml|html?)$/i.test(file.name)) {
         const text = await file.text()
+        if (isShp(text)) {
+          const shp = readShp(text)
+          if (!shp) throw new Error('No shareholding figures found in that filing.')
+          setWorkbook({ source: 'shp', company: shp.company, fileName: `${shp.company || file.name} — shareholding pattern`, ignored: 0,
+            tables: [{ id: 'shp-holdings', kind: 'holdings', sheet: 'NSE/BSE filing', title: `Shareholding pattern${shp.asOf ? ` · ${shp.asOf}` : ''}`, shp }] })
+          return
+        }
         if (!isXbrl(text)) throw new Error("That XML file isn't an XBRL filing.")
         const wb = readXbrl(text, file.name)
         if (!wb.tables.length) throw new Error('No annual or quarterly statements found in that filing.')
@@ -126,6 +136,34 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
       setXlsxNote({ ok: false, msg: e?.message || 'Could not read that file.' })
     }
   }
+  // Shareholding from the preview: Screener's quarterly table, or one quarter
+  // from an NSE/BSE shareholding-pattern filing. Pledge goes to the pledge trend.
+  const applyHoldings = (t) => {
+    let arData = appState.arData
+    if (t.holdings) {
+      const h = t.holdings
+      for (const p of h.pledgeSeries || []) arData = addPledgeRow(arData, { asOf: p.q, pct: p.pct, source: 'Screener shareholding' })
+      setQualInputs({
+        holdingsData: { promoterSeries: h.promoterSeries, fiiSeries: h.fiiSeries || [], diiSeries: h.diiSeries || [],
+          quarters: h.quarters, savedAt: Date.now() },
+        ...(h.pledgeSeries?.length ? { arData } : {}),
+      })
+    } else if (t.shp) {
+      const r = t.shp
+      const patch = {}
+      if (r.pledgePct != null && r.asOf) patch.arData = addPledgeRow(arData, { asOf: r.asOf, pct: r.pledgePct, source: 'Shareholding pattern filing' })
+      // The filing's promoter holding fills its quarter when Screener's table lacks it.
+      const prev = appState.holdingsData
+      if (r.promoterPct != null && r.asOf && !prev?.promoterSeries?.some(p => p.q === r.asOf)) {
+        const series = [...(prev?.promoterSeries || []), { q: r.asOf, pct: r.promoterPct }]
+          .sort((a, b) => Date.parse(`1 ${a.q}`) - Date.parse(`1 ${b.q}`))
+        patch.holdingsData = { ...(prev || { fiiSeries: [], diiSeries: [] }), promoterSeries: series,
+          quarters: series.map(p => p.q), savedAt: Date.now() }
+      }
+      if (Object.keys(patch).length) setQualInputs(patch)
+    }
+  }
+
   // A data-quality flag names exactly one table where the answer lives — showing
   // the other four alongside it just makes the user hunt for the one that
   // matters. General "Add more history" (no focusTable) still gets everything.
@@ -260,13 +298,9 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
           <WorkbookImport workbook={workbook} isInr={pasteScale(currency, ticker) === 1e7}
             existingVal={existingVal} existingIsPasted={existingIsPasted}
             onCancel={() => setWorkbook(null)}
-            onApply={(items, replace) => {
+            onApply={(items, replace, holdings) => {
               for (const it of items) onApplyAll(it.type, it.rows, { overwrite: replace, lines: it.lines })
-              const h = workbook.holdingsText ? parseHoldings(workbook.holdingsText) : null
-              if (h?.ok && h.promoterSeries?.length) {
-                setQualInputs({ holdingsData: { promoterSeries: h.promoterSeries, fiiSeries: h.fiiSeries || [],
-                  diiSeries: h.diiSeries || [], quarters: h.quarters, savedAt: Date.now() } })
-              }
+              if (holdings) applyHoldings(holdings)
               setWorkbook(null); setApplied(true)
             }} />
         ) : !applied ? (
@@ -289,7 +323,7 @@ export default function AddHistoryModal({ open, onClose, ticker, onApplyAll, foc
               <div className="space-y-1">
                 <label className="btn-ghost text-sm w-full inline-flex items-center justify-center cursor-pointer">
                   📄 Or upload a file: Excel (Screener export or the company's own) or an NSE/BSE XBRL filing (.xml)
-                  <input type="file" accept=".xlsx,.xml,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/xml,application/xml"
+                  <input type="file" accept=".xlsx,.xml,.html,.htm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/xml,application/xml"
                     className="hidden" onChange={e => { loadXlsx(e.target.files?.[0]); e.target.value = '' }} />
                 </label>
                 {xlsxNote && <p className={`text-xs ${xlsxNote.ok ? 'text-bull' : 'text-bear'}`}>{xlsxNote.msg}</p>}

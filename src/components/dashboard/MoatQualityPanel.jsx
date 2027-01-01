@@ -59,7 +59,7 @@ export default function MoatQualityPanel({ open, onClose }) {
             ✎ Guidance &amp; documents →
           </button>
           <span className="text-[11px] text-slate-500">
-            {bothPresent ? 'Full (Screener + AR)' : 'Ratios-only'}
+            {bothPresent ? 'Full' : metrics.pledge || metrics.rpt ? 'Partial governance' : 'Ratios-only'}
           </span>
           {onClose && <button onClick={onClose} className="text-slate-500 hover:text-white text-lg leading-none">✕</button>}
         </div>
@@ -137,12 +137,11 @@ export default function MoatQualityPanel({ open, onClose }) {
         </div>
       )}
 
-      {/* Locked governance strip (strict: both required) */}
+      {/* Governance checks still waiting for their data */}
       {!bothPresent && (
-        <div className="text-xs bg-navy-800/60 border border-navy-700 rounded-lg px-3 py-2 text-slate-400">
-          🔒 Promoter pledge, promoter-holding trend &amp; related-party transactions unlock when
-          <span className="text-slate-300"> Screener holdings </span> and an
-          <span className="text-slate-300"> annual report </span> are both added.
+        <div className="text-xs bg-navy-800/60 border border-navy-700 rounded-lg px-3 py-2 text-slate-400 space-y-0.5">
+          {!metrics.pledge && <div>🔒 Promoter pledge: upload the NSE shareholding-pattern XBRL in Add more history, or read an annual report.</div>}
+          {!metrics.rpt && <div>🔒 Related-party transactions: read an annual report.</div>}
         </div>
       )}
 

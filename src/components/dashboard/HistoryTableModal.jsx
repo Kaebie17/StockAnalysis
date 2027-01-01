@@ -502,6 +502,7 @@ export default function HistoryTableModal({ open, onClose, initialFocus, pending
         className="btn-ghost text-sm w-full inline-flex items-center justify-center">
         ＋ Add more history (paste or Excel upload)
       </button>
+      <NseFilingLinks ticker={data?.ticker || state?.ticker} />
       <div className="flex gap-2">
         {TABLES.map(t => (
           <button key={t.key}
@@ -1639,6 +1640,28 @@ function GroupRow({ colSpan, onDropLine, section, children }) {
  * Built-in entries are fixed; a single company can still be overridden by
  * moving its line in the data table.
  */
+// NSE's filing pages for this company, where each filing's XBRL (.xml) is
+// downloaded; the file then goes into Add more history.
+const NSE_FILINGS = [
+  ['Results', 'corporate-filings-financial-results'],
+  ['Annual reports', 'corporate-filings-annual-reports'],
+  ['Shareholding', 'corporate-filings-shareholding-pattern'],
+]
+function NseFilingLinks({ ticker }) {
+  const sym = String(ticker || '').replace(/\.(NS|BO)$/i, '').toUpperCase()
+  const q = sym && !/^\d+$/.test(sym) ? `?symbol=${encodeURIComponent(sym)}` : ''
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+      <span className="text-slate-500">NSE filings (XBRL):</span>
+      {NSE_FILINGS.map(([label, path]) => (
+        <a key={path} href={`https://www.nseindia.com/companies-listing/${path}${q}`} target="_blank" rel="noopener noreferrer"
+          className="text-accent hover:text-accent-light">{label} ↗</a>
+      ))}
+      <span className="text-[11px] text-slate-600">download the XBRL file, then upload it in Add more history</span>
+    </div>
+  )
+}
+
 function RepoTab({ ticker, data, moveLine }) {
   const [showBuiltin, setShowBuiltin] = useState(false)
   const learned = learnedEntries().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))

@@ -164,7 +164,7 @@ function moatQualityPayload(state, r) {
       moatTier: mq.moat.tier,
       qualityTier: mq.quality.tier,
       implicationForValuation: mq.implication,
-      governanceIncluded: mq.gated,          // false → pledge/related-party not factored
+      governanceIncluded: { pledge: !!mq.metrics.pledge, relatedParty: !!mq.metrics.rpt },
       evidence: {
         moat: mq.moat.evidence.map(e => e.text),
         quality: mq.quality.evidence.map(e => e.text),

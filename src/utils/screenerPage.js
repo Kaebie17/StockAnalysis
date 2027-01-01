@@ -8,6 +8,7 @@
  *   - a select-all copy of the page pasted into one box, cut here at the
  *     section headings.
  */
+import { parseHoldings } from '../engine/parseHoldings.js'
 
 const SECTIONS = [
   ['quarterly', /^quarterly results\b/i],
@@ -39,14 +40,18 @@ export function splitScreenerPage(text) {
 /** { quarterly?, income?, balance?, cashflow?, holdings? } → workbook for WorkbookImport. */
 export function screenerWorkbook(tables, fileName) {
   const list = ['quarterly', 'income', 'balance', 'cashflow'].filter(k => tables?.[k])
-  if (!list.length && !tables?.holdings) return null
+  const holdings = tables?.holdings ? parseHoldings(tables.holdings) : null
+  const hasHoldings = !!(holdings?.ok && holdings.promoterSeries?.length)
+  if (!list.length && !hasHoldings) return null
   return {
     source: 'screener', fileName,
-    tables: list.map(type => ({
-      id: `page-${type}`, sheet: 'Screener page', title: TITLES[type], basis: null,
-      unit: 'crore', unitText: 'Screener shows ₹ crore', type, fixedText: tables[type],
-    })),
-    holdingsText: tables.holdings || null,
+    tables: [
+      ...list.map(type => ({
+        id: `page-${type}`, sheet: 'Screener page', title: TITLES[type], basis: null,
+        unit: 'crore', unitText: 'Screener shows ₹ crore', type, fixedText: tables[type],
+      })),
+      ...(hasHoldings ? [{ id: 'page-holdings', kind: 'holdings', sheet: 'Screener page', title: 'Shareholding', holdings }] : []),
+    ],
     ignored: 0,
   }
 }

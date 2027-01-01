@@ -22,7 +22,7 @@ export default function WorkbookImport({
   const { tables } = workbook
   const [page, setPage] = useState(0)                 // tables.length = review page
   const [settings, setSettings] = useState(() =>
-    Object.fromEntries(tables.map(t => [t.id, { type: t.type, unit: t.unit || 'crore' }])))
+    Object.fromEntries(tables.map(t => [t.id, { type: t.kind === 'holdings' ? 'holdings' : t.type, unit: t.unit || 'crore' }])))
   const [mode, setMode] = useState('gapFill')
 
   const display = isInr ? { value: 1e7, label: '₹ Cr' } : { value: 1e6, label: 'million' }
@@ -30,7 +30,7 @@ export default function WorkbookImport({
 
   const parsed = Object.fromEntries(tables.map(t => {
     const { type, unit } = settings[t.id]
-    if (type === 'skip') return [t.id, null]
+    if (type === 'skip' || t.kind === 'holdings') return [t.id, null]
     const r = readTable(t.fixedText || tableToText(t), type, t.readOpts || {})
     const scale = UNITS[unit]?.value ?? 1
     // Median ratio of this sheet's figure to the app's own, over overlapping periods.
@@ -43,7 +43,10 @@ export default function WorkbookImport({
     return [t.id, { ...r, scale, ratio }]
   }))
 
-  const included = tables.filter(t => settings[t.id].type !== 'skip' && (parsed[t.id]?.matchedCount > 0 || parsed[t.id]?.lineItems?.length > 0))
+  const included = tables.filter(t => t.kind !== 'holdings' && settings[t.id].type !== 'skip' && (parsed[t.id]?.matchedCount > 0 || parsed[t.id]?.lineItems?.length > 0))
+  // Shareholding (Screener's table or an NSE filing): its own page, imported or not.
+  const holdings = tables.find(t => t.kind === 'holdings' && settings[t.id].type !== 'skip') || null
+  const applyCount = included.length + (holdings ? 1 : 0)
   const dupes = Object.entries(included.reduce((acc, t) => ({ ...acc, [settings[t.id].type]: (acc[settings[t.id].type] || 0) + 1 }), {}))
     .filter(([, n]) => n > 1).map(([type]) => TYPES[type])
 
@@ -55,7 +58,7 @@ export default function WorkbookImport({
       type: settings[t.id].type,
       rows: tagPastedRows(parsed[t.id].rows, settings[t.id].type, { scale: parsed[t.id].scale }),
       lines: tagLineItems(parsed[t.id].lineItems, parsed[t.id].scale),
-    })), mode === 'replace')
+    })), mode === 'replace', holdings)
   }
 
   const steps = (
@@ -81,9 +84,9 @@ export default function WorkbookImport({
         ? <button onClick={() => setPage(page + 1)} className="btn-primary text-sm flex-1">
             {page === tables.length - 1 ? 'Review →' : 'Next table →'}
           </button>
-        : <button onClick={apply} disabled={!included.length || dupes.length > 0}
+        : <button onClick={apply} disabled={!applyCount || dupes.length > 0}
             className="btn-primary text-sm flex-1 disabled:opacity-40 disabled:cursor-not-allowed">
-            Apply {included.length} table{included.length === 1 ? '' : 's'}
+            Apply {applyCount} table{applyCount === 1 ? '' : 's'}
           </button>}
     </div>
   )
@@ -100,6 +103,17 @@ export default function WorkbookImport({
         <div className="space-y-1.5">
           {tables.map((t, i) => {
             const s = settings[t.id], r = parsed[t.id]
+            if (t.kind === 'holdings') {
+              const on = s.type !== 'skip'
+              return (
+                <button key={t.id} onClick={() => setPage(i)}
+                  className="w-full text-left rounded-lg bg-navy-800/40 hover:bg-navy-800 px-3 py-2 text-xs flex items-center gap-2">
+                  <span className={on ? 'text-bull' : 'text-slate-600'}>{on ? '✓' : '—'}</span>
+                  <span className="flex-1 min-w-0 truncate text-slate-300">{t.sheet} · {t.title}</span>
+                  <span className="text-slate-400 shrink-0">{on ? holdingsSummary(t) : 'not imported'}</span>
+                </button>
+              )
+            }
             const on = s.type !== 'skip' && (r?.matchedCount > 0 || r?.lineItems?.length > 0)
             return (
               <button key={t.id} onClick={() => setPage(i)}
@@ -143,6 +157,29 @@ export default function WorkbookImport({
   // ── One table per page ─────────────────────────────────────────────────────
   const t = tables[page]
   const s = settings[t.id]
+  if (t.kind === 'holdings') {
+    return (
+      <div className="space-y-3">
+        {steps}
+        <div className="text-xs">
+          <div className="text-slate-200 font-medium">{t.title}</div>
+          <div className="text-slate-500">{t.sheet}</div>
+        </div>
+        <label className="text-[11px] text-slate-400 space-y-1 block">
+          <span>This table is</span>
+          <select value={s.type} onChange={e => set(t.id, { type: e.target.value })}
+            className="input-field text-xs bg-navy-900 w-full">
+            <option value="holdings">Shareholding</option>
+            <option value="skip">Don't import</option>
+          </select>
+        </label>
+        {s.type === 'skip'
+          ? <p className="text-xs text-slate-500">Not imported.</p>
+          : <HoldingsPreview t={t} />}
+        {nav}
+      </div>
+    )
+  }
   const r = parsed[t.id]
   const fields = r ? [...new Set(r.rows.flatMap(row => Object.keys(row)))].filter(k => !PERIOD_KEYS.has(k) && r.rows.some(row => row[k] != null)) : []
   const shown = v => (v == null ? null : v)
@@ -233,6 +270,52 @@ export default function WorkbookImport({
         </div>
       )}
       {nav}
+    </div>
+  )
+}
+
+function holdingsSummary(t) {
+  if (t.shp) return [t.shp.promoterPct != null && `promoters ${t.shp.promoterPct}%`, t.shp.pledgePct != null && `pledge ${t.shp.pledgePct}%`].filter(Boolean).join(' · ') || 'shareholding'
+  const h = t.holdings
+  return `${h.promoterSeries.length} quarters${h.pledgeSeries?.length ? ' + pledge' : ''}`
+}
+
+// What the shareholding page brings in: Screener's quarterly table, or one
+// quarter from an NSE/BSE shareholding-pattern filing.
+function HoldingsPreview({ t }) {
+  if (t.shp) {
+    const r = t.shp
+    return (
+      <div className="text-xs text-slate-300 space-y-1">
+        <div>As of <span className="text-white">{r.asOf || 'unknown date'}</span>{r.company ? ` · ${r.company}` : ''}</div>
+        <div>Promoter holding: <span className="text-white">{r.promoterPct != null ? `${r.promoterPct}%` : '—'}</span></div>
+        <div>Promoter shares pledged: <span className="text-white">{r.pledgePct != null ? `${r.pledgePct}%` : 'not in the filing'}</span>
+          {r.pledgePct === 0 && /^(no|false)$/i.test(r.pledgeDeclared || '') && <span className="text-slate-500"> (declared none)</span>}</div>
+        {r.encumberedPct != null && <div>All encumbrances: <span className="text-white">{r.encumberedPct}%</span></div>}
+        <p className="text-[11px] text-slate-500">Pledge is a share of the promoters' own holding. It feeds the promoter pledge check in Quality &amp; Moat.</p>
+      </div>
+    )
+  }
+  const h = t.holdings
+  const rows = [['Promoters', h.promoterSeries], ['FIIs', h.fiiSeries], ['DIIs', h.diiSeries], ['Pledged', h.pledgeSeries]].filter(([, ser]) => ser?.length)
+  const qs = h.promoterSeries.map(p => p.q).slice(-8)
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-max min-w-full text-xs">
+        <thead><tr className="border-b border-navy-700">
+          <th className="text-left py-1 text-slate-500 pr-2">%</th>
+          {qs.map(q => <th key={q} className="text-right py-1 text-slate-500 px-2 whitespace-nowrap">{q}</th>)}
+        </tr></thead>
+        <tbody>
+          {rows.map(([label, ser]) => (
+            <tr key={label} className="border-b border-navy-800/50">
+              <td className="py-1 text-slate-300 pr-2">{label}</td>
+              {qs.map(q => <td key={q} className="text-right py-1 px-2 font-mono text-white">{ser.find(p => p.q === q)?.pct ?? '—'}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-[10px] text-slate-600 mt-1">Latest {qs.length} quarters shown; all {h.promoterSeries.length} are imported.</p>
     </div>
   )
 }

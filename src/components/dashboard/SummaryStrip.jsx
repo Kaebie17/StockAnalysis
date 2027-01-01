@@ -236,7 +236,7 @@ export default function SummaryStrip({ onExpand, expanded, detail }) {
                   {moatResult.metrics.grossMargin.estimated ? ' (est)' : ''}
                 </div>}
               <div className="text-xs text-slate-500">
-                {moatResult.gated ? 'Full (Screener + AR)' : 'Ratios-only'}
+                {moatResult.gated ? 'Full' : moatResult.metrics?.pledge || moatResult.metrics?.rpt ? 'Partial governance' : 'Ratios-only'}
               </div>
             </div>
           ) : (

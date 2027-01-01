@@ -24,7 +24,7 @@ Any of these may be absent or carry an "unavailable" note; work with what is the
 
 Also given:
 - marketExpectation — the growth the CURRENT PRICE implies under several methods. Compare with recentActualGrowth to judge whether the market is assuming faster, slower or in-line growth. Ignore null methods.
-- moatQuality — moat tier, quality tier, and supporting evidence. Valuation models are mathematical snapshots; moat and quality indicate whether the business can sustain the returns those models assume. A conservative model can read as "expensive" when much of a company's value lies in scale, regulatory position or optionality that cash-flow models miss. Weigh this; do not defer to the valuation signal alone. If governanceIncluded is false, pledge and related-party data were not factored, so do not over-claim on governance.
+- moatQuality — moat tier, quality tier, and supporting evidence. Valuation models are mathematical snapshots; moat and quality indicate whether the business can sustain the returns those models assume. A conservative model can read as "expensive" when much of a company's value lies in scale, regulatory position or optionality that cash-flow models miss. Weigh this; do not defer to the valuation signal alone. governanceIncluded says whether pledge and related-party data were factored; for one that is false, do not over-claim on it.
 
 HOW TO REASON
 

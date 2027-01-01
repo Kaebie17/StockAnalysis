@@ -116,6 +116,14 @@ function freshest(existing, cand) {
 }
 
 // Replace the row with the same as-of period, else append; keep sorted oldest→newest.
+// A pledge reading from a shareholding filing (or Screener's table). Not a
+// document read: lastDoc is left alone.
+export function addPledgeRow(existing, { asOf, pct, source }) {
+  const out = { ...emptyArData(), ...(existing || {}) }
+  out.pledgeTrend = upsertRow(out.pledgeTrend, { asOf, pct, source })
+  return out
+}
+
 function upsertRow(rows, row) {
   const list = (rows || []).filter(r => !sameAsOf(r.asOf, row.asOf))
   list.push(row)

@@ -3,13 +3,12 @@
  * src/engine/parseHoldings.js
  *
  * Parses a pasted Screener "Shareholding Pattern" table into a quarterly PROMOTER
- * HOLDING series. Pledge is NOT parsed here — Screener shows pledge as a single
- * snapshot, so pledge (and its trend) is sourced from documents instead
- * (see arExtract.js / reconcileDocs.js). Promoter holding stays Screener-sourced
- * because Screener gives it quarter-by-quarter already.
+ * HOLDING series. Screener's table has no pledge row as a rule; one is read when
+ * present. Otherwise pledge comes from the NSE shareholding-pattern filing
+ * (shpImport.js) or documents (reconcileDocs.js).
  *
  * Tolerant to tab/space pastes and "Mar 2023" / "Mar'23" headers.
- * Returns { ok, quarters, promoterSeries:[{q,pct}], note }.
+ * Returns { ok, quarters, promoterSeries:[{q,pct}], pledgeSeries, note }.
  */
 
 const MONTHS = 'jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec'
@@ -37,10 +36,15 @@ export function parseHoldings(text) {
   // extra work for the user. They're context, not a trigger: the series is
   // quarterly, so it can only move four times a year and can never be the thing
   // that flags something today. Displayed as a trend panel, never scored.
-  let promoterSeries = [], fiiSeries = [], diiSeries = []
+  let promoterSeries = [], fiiSeries = [], diiSeries = [], pledgeSeries = []
   for (let i = headerIdx + 1; i < lines.length; i++) {
     const label = lines[i].toLowerCase()
-    if (/pledg/.test(label)) continue          // pledge comes from documents, not here
+    // A "Pledged" row, when the table has one: % of promoter holding pledged.
+    if (/pledg/.test(label)) {
+      const nums = extractNums(lines[i])
+      if (nums.length && !pledgeSeries.length) pledgeSeries = zip(quarters, nums)
+      continue
+    }
 
     // Screener's own labels: "FIIs"/"Foreign Institutions", "DIIs"/"Domestic
     // Institutions". Match on the distinguishing token, not the exact string,
@@ -73,6 +77,7 @@ export function parseHoldings(text) {
     promoterSeries,
     fiiSeries,
     diiSeries,
+    pledgeSeries,
     note: `Parsed ${promoterSeries.length} quarters of promoter holding`
         + (extras.length ? ` (plus ${extras.join(' + ')}).` : '.'),
   }
