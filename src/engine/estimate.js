@@ -547,9 +547,15 @@ export function evMultipleBand(priceHistory = [], incomeHistory = [], balanceHis
 
   const obs = []
   const lastYear = Math.max(...byYear.keys())
-  for (const [y, { shares, denom, netDebt }] of byYear) {
-    // Closes since the latest year end count against the latest year (pbBand).
-    const end = y === lastYear ? Infinity : Date.UTC(y, fyEndMonth, 0)
+  // Closes since the latest year end: against that year's EBITDA/revenue,
+  // estimated as the latest year's grown by opts.currentYearGrowth — the same
+  // basis as every other year (pbBand). Without a growth rate they're left out.
+  const g = opts.currentYearGrowth
+  const last = byYear.get(lastYear)
+  const years = [...byYear]
+  if (g != null && isFinite(g) && g > -1 && last) years.push([lastYear + 1, { ...last, denom: last.denom * (1 + g) }])
+  for (const [y, { shares, denom, netDebt }] of years) {
+    const end = Date.UTC(y, fyEndMonth, 0)
     const start = Date.UTC(y - 1, fyEndMonth, 1)
     for (const c of closes) {
       if (c.t < start || c.t > end) continue

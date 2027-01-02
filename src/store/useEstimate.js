@@ -324,7 +324,7 @@ export function useEstimate(state, opts = {}) {
   if (rrModel === 'ev-ebitda' || rrModel === 'ev-sales') {
     reratingMetric = rrModel
     const evRaw = evMultipleBand(state?.data?.priceHistory || [], rawIncomeHistory, state?.data?.balanceHistory || [],
-      { metric: rrModel, normBasis: basis })
+      { metric: rrModel, normBasis: basis, currentYearGrowth: estimate?.growth ?? null })
     band = evRaw || null
     if (!band) reratingUnsupportedReason = 'Not enough matched price/financial history to measure an EV band for this company.'
   } else if (rrModel === 'lender') {
