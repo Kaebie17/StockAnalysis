@@ -15,7 +15,7 @@ import { evaluateTriggers, suggestLevels } from '../../engine/exitTriggers.js'
 import { adviseOnPosition } from '../../engine/positionAdvice.js'
 import { assessMoatQuality } from '../../engine/moatQuality.js'
 import { fetchPeerCandidates } from '../../api/peersClient.js'
-import { peerBand } from '../../engine/peerBands.js'
+import { peerBand, screenedPeerBand } from '../../engine/peerBands.js'
 import { peerBandFrom } from '../../engine/rerating.js'
 import { financialsFromRatioResult } from '../../engine/peerCompatibility.js'
 import { detectSetups } from '../../engine/setups.js'
@@ -405,6 +405,7 @@ function Holding({ agg, price, analysis, isLive, state, regime, totalValue, tota
       // null (no effect on the ladder) until then, same as it is on first
       // paint of the live dashboard before ITS peer fetch resolves.
       peerBand: peerInfo?.forEstimate ?? null,
+      pbPeerBand: peerInfo?.pbForEstimate ?? null,
       peerWeight: analysis.data?.peerWeight ?? 0,
     })
     const ga = assessFromQuarterly(isLive ? quarterlyRowsFor(analysis.data, state.quarterlyData) : null, {
@@ -502,7 +503,10 @@ function Holding({ agg, price, analysis, isLive, state, regime, totalValue, tota
       const confirmedCandidates = candidates.filter(p => confirmedSet.has(p.symbol))
       const forEstimate = analysis?.ratioResult
         ? peerBandFrom(confirmedCandidates, financialsFromRatioResult(analysis.ratioResult)) : null
-      setPeerInfo({ peBand, roeBand, ownPe, ownRoe, count: peBand?.count ?? roeBand?.count ?? candidates.length, forEstimate })
+      // Lenders: the confirmed peers' P/B, for the peer-weight slider (same as useEstimate.js).
+      const pbForEstimate = analysis?.ratioResult
+        ? screenedPeerBand({ peers: confirmedCandidates, metric: 'pb', targetFin: financialsFromRatioResult(analysis.ratioResult), eligibilityMetric: 'pb' }) : null
+      setPeerInfo({ peBand, roeBand, ownPe, ownRoe, count: peBand?.count ?? roeBand?.count ?? candidates.length, forEstimate, pbForEstimate })
     } catch {
       setPeerInfo({ error: true })
     } finally {
