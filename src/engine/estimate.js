@@ -457,13 +457,17 @@ export function pbBand(priceHistory = [], balanceHistory = [], incomeHistory = [
   }
   if (bpsByYear.size === 0) return null
 
-  const obs = []   // { t, m } — each close over that year's book
+  const obs = []   // { t, m } — each close over the book at the end of the year it trades in
   const lastYear = Math.max(...bpsByYear.keys())
-  for (const [y, bps] of bpsByYear) {
+  // Closes since the latest year end trade in a year whose closing book isn't
+  // reported yet: it's estimated as the latest book grown a year (opts.
+  // currentYearGrowth, the estimate's own book growth), so every observation
+  // is on the same basis. Without a growth rate, those closes are left out.
+  const g = opts.currentYearGrowth
+  const sinceLast = g != null && isFinite(g) && g > -1 ? bpsByYear.get(lastYear) * (1 + g) : null
+  for (const [y, bps] of [...bpsByYear, ...(sinceLast > 0 ? [[lastYear + 1, sinceLast]] : [])]) {
     if (!(bps > 0)) continue
-    // The latest year's book also stands for every close since its year end
-    // (until the next year's book arrives) — those closes are today's market.
-    const end = y === lastYear ? Infinity : Date.UTC(y, fyEndMonth, 0)
+    const end = Date.UTC(y, fyEndMonth, 0)
     const start = Date.UTC(y - 1, fyEndMonth, 1)
     for (const c of closes) {
       if (c.t < start || c.t > end) continue
@@ -958,7 +962,7 @@ export function buildLenderEstimate(ratioResult, opts = {}) {
 
   // Same basis as the projection this band is applied to — see forwardPeBand's
   // docblock for why forcing this to reported regardless of the toggle was wrong.
-  const band = pbBand(priceHistory, balanceHistory, incomeHistory)
+  const band = pbBand(priceHistory, balanceHistory, incomeHistory, { currentYearGrowth: growth })
   const currentPb = ratioResult?.ratios?.pb?.value ?? (price > 0 ? price / bps : null)
   // Spread width when no measured P/B band exists: this stock's own price
   // dispersion (needs only closes, not paired book value — clears where the

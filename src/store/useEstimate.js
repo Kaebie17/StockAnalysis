@@ -329,7 +329,7 @@ export function useEstimate(state, opts = {}) {
     if (!band) reratingUnsupportedReason = 'Not enough matched price/financial history to measure an EV band for this company.'
   } else if (rrModel === 'lender') {
     reratingMetric = 'pb'
-    const pbRaw = pbBand(state?.data?.priceHistory || [], state?.data?.balanceHistory || [], rawIncomeHistory, { regime: false })
+    const pbRaw = pbBand(state?.data?.priceHistory || [], state?.data?.balanceHistory || [], rawIncomeHistory, { regime: false, currentYearGrowth: estimate?.growth ?? null })
     band = pbRaw || null
   } else {
     const bandRaw = forwardPeBand(state?.data?.priceHistory || [], rawIncomeHistory, { normBasis: basis })
@@ -394,12 +394,8 @@ export function useEstimate(state, opts = {}) {
   // has to be converted into an enterprise value first.
   const reratingNetDebt = (rr?.ev != null && rr?.marketCap != null) ? rr.ev - rr.marketCap : null
 
-  const rerating = reratingUnsupportedReason
+  const reratingRaw = reratingUnsupportedReason
     ? { detected: false, reason: reratingUnsupportedReason }
-    // The App Target already prices on the last 12 months because the market
-    // repriced it (recentRegime) — adopting that as a re-rating adds nothing.
-    : estimate?.regime
-    ? { detected: false, reason: 'The App Target already uses its last 12 months of multiples' }
     : (!overrides.multiple && band)
     ? detectRerating(state?.data?.priceHistory || [], rawIncomeHistory, band,
         // growth passed so the current reading is put on the same FORWARD basis
@@ -417,6 +413,18 @@ export function useEstimate(state, opts = {}) {
           quarterlyHistory: state?.data?.quarterlyHistory || [], shares, netDebt: reratingNetDebt,
           relative, cause, basis, metric: reratingMetric })
     : { detected: false, reason: overrides.multiple ? 'You have already set a multiple' : 'No band yet' }
+
+  // When the App Target already prices on its recent multiples (the market
+  // repriced it), a re-rating to a multiple inside that range adds nothing and
+  // isn't shown — unless something explains it (results, guidance, a news item
+  // or document), which stays visible. Any other is shown with the range the
+  // App Target is using, so adopting it is a choice made knowing that.
+  const inUse = estimate?.regime && estimate?.multiples
+  const proposal = reratingRaw?.proposal?.multiple
+  const rerating = !(reratingRaw?.detected && inUse) ? reratingRaw
+    : (!reratingRaw.cause && proposal >= estimate.multiples.low && proposal <= estimate.multiples.high)
+    ? { detected: false, reason: `Already reflected: the App Target uses ${estimate.multiples.low}–${estimate.multiples.high}× from its last 12 months` }
+    : { ...reratingRaw, inUse: { low: estimate.multiples.low, high: estimate.multiples.high } }
 
   // How the last frozen estimate has fared. 'in-range' / 'above' / 'below',
   // plus whether its horizon has run out.

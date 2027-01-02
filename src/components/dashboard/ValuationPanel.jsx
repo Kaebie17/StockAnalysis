@@ -843,6 +843,9 @@ function EstimateRevisions({ state }) {
           {rerating?.detected && (
             <div className="text-[11px] text-neutral bg-neutral/10 rounded px-2 py-1.5">
               ⚑ {rerating.summary}
+              {rerating.inUse && (
+                <div className="text-slate-400 mt-0.5">The App Target already uses {rerating.inUse.low}–{rerating.inUse.high}× from its last 12 months; adopting this fixes the multiple at {rerating.proposal?.multiple}× and stops the slider and new prices moving it.</div>
+              )}
               {rerating.sectorContext && (
                 <div className="text-slate-400 mt-0.5">{rerating.sectorContext.label}</div>
               )}
