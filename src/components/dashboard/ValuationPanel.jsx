@@ -522,9 +522,12 @@ function EstimateRevisions({ state }) {
   const [docOpen, setDocOpen] = useState(false)
   const [seedItem, setSeedItem] = useState(null)
   const {
-    estimate, overrides, revisions, rerating, commit, peerBand,
+    estimate, overrides, revisions, rerating, commit, peerBand: peBand, pbPeerBand,
     guidanceAssessment, quarterlySuggestion, score, handledKeys, deferredLevers, relative,
   } = useEstimate(state)
+  // Lenders are priced on book: their peers are shown on P/B, not P/E.
+  const isLender = estimate?.model === 'lender'
+  const peerBand = isLender ? pbPeerBand : peBand
 
   // growthDriftSuggestion() returns a fresh object on every render (never
   // memoized), so the auto-apply effect below saw its dependency "change" on
@@ -806,7 +809,9 @@ function EstimateRevisions({ state }) {
             </div>
           )}
 
-          {guidanceAssessment && !quarterlySuggestion && (
+          {/* A revenue run-rate against revenue growth — a lender's estimate runs
+              on book and ROE instead, which already take the year's profit run-rate. */}
+          {guidanceAssessment && !quarterlySuggestion && !isLender && (
             <div className="text-[11px] text-slate-500">📊 {guidanceAssessment.note}</div>
           )}
 
@@ -854,7 +859,7 @@ function EstimateRevisions({ state }) {
           )}
           {peerBand && (
             <div className="text-[11px] text-slate-500">
-              Peers trade at {peerBand.low}–{peerBand.high}× (median {peerBand.median}×, {peerBand.count} companies)
+              Peers trade at {peerBand.low}–{peerBand.high}× {isLender ? 'book' : 'earnings'} (median {peerBand.median}×, {peerBand.count} companies)
             </div>
           )}
 
@@ -938,7 +943,8 @@ function EstimateRevisions({ state }) {
                 <div key={lever} className="flex items-center gap-2 text-[11px]">
                   <span className="text-slate-400 capitalize shrink-0">{lever}</span>
                   <span className="font-mono text-slate-300 shrink-0">{fmtLever(lever, overrides[lever])}</span>
-                  <span className="text-slate-600 truncate">{overrideSourceLabel(revisions, lever)}</span>
+                  <span className="text-slate-600 truncate">{overrideSourceLabel(revisions, lever)}
+                    {isLender && lever === 'growth' && /results|news/.test(overrideSourceLabel(revisions, lever) || '') && ' — not used: a lender\'s book grows at ROE × retention; remove it'}</span>
                   <button onClick={() => clearOverride(lever)}
                     className="text-[10px] text-slate-500 hover:text-bear ml-auto shrink-0">
                     remove

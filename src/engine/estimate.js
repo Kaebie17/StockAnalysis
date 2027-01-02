@@ -1038,7 +1038,7 @@ export function buildLenderEstimate(ratioResult, opts = {}) {
     degraded.push(`A revenue-growth revision (${round(opts.growthOverride * 100, 1)}%, ${opts.overrideLabel || 'applied'}) is not used: a lender's book grows at ROE × retention`)
 
   return {
-    ok: true, model: 'lender',
+    ok: true, model: 'lender', regime: !!band?.regime,
     createdAt: Date.now(), horizonYears: years,
     priceAtEstimate: round(price),
     bookPerShare: round(bps), forwardBook: round(forwardBook),

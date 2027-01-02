@@ -396,6 +396,10 @@ export function useEstimate(state, opts = {}) {
 
   const rerating = reratingUnsupportedReason
     ? { detected: false, reason: reratingUnsupportedReason }
+    // The App Target already prices on the last 12 months because the market
+    // repriced it (recentRegime) — adopting that as a re-rating adds nothing.
+    : estimate?.regime
+    ? { detected: false, reason: 'The App Target already uses its last 12 months of multiples' }
     : (!overrides.multiple && band)
     ? detectRerating(state?.data?.priceHistory || [], rawIncomeHistory, band,
         // growth passed so the current reading is put on the same FORWARD basis
@@ -503,7 +507,7 @@ export function useEstimate(state, opts = {}) {
     revisions.filter(r => r.disposition === 'deferred' && r.lever).map(r => r.lever))]
 
   return {
-    estimate, overrides, revisions, peers, peerBand, rerating,
+    estimate, overrides, revisions, peers, peerBand, pbPeerBand, rerating,
     guidanceAssessment, quarterlySuggestion, score, stored, relative, sanity,
     justified, adjusted, form, setForm,
     riskFree: riskFreeShared, refreshRate, erp: erpShared,
