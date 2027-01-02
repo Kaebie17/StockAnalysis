@@ -415,10 +415,10 @@ function EstimateExplainer({ state }) {
 
               {(est.multipleBasis === 'observed' || est.multipleBasis === 'conditional-own') && (
                 <p className="text-slate-500">
-                  The high and low ignore the most extreme 15% of days at each end — one panic
-                  sell-off or one frenzy shouldn't set the range. These are <em>forward</em>
-                  {' '}multiples: what buyers paid for earnings that hadn't arrived yet, which is
-                  the only kind that can fairly be applied to a projection.
+                  The range is the average multiple over the last 5 years, ± 1 standard deviation
+                  (extreme outliers removed). Each day's price is set against the latest results
+                  published by that day — a <em>trailing</em> multiple, with no hindsight — and
+                  applied to next year's figure, because in a year that becomes the trailing one.
                   {est.multipleBasis === 'conditional-own' && (
                     <> Only years whose growth/ROE resembled this forecast were used — see the range's own label above.</>
                   )}
@@ -843,9 +843,6 @@ function EstimateRevisions({ state }) {
           {rerating?.detected && (
             <div className="text-[11px] text-neutral bg-neutral/10 rounded px-2 py-1.5">
               ⚑ {rerating.summary}
-              {rerating.inUse && (
-                <div className="text-slate-400 mt-0.5">The App Target already uses {rerating.inUse.low}–{rerating.inUse.high}× from its last 12 months; adopting this fixes the multiple at {rerating.proposal?.multiple}× and stops the slider and new prices moving it.</div>
-              )}
               {rerating.sectorContext && (
                 <div className="text-slate-400 mt-0.5">{rerating.sectorContext.label}</div>
               )}

@@ -87,6 +87,7 @@ export function buildSnapshot({ state, buyDate, regime }) {
 
   const est = ratioResult ? buildEstimate(ratioResult, {
     sectorType: state?.sectorType,
+    currency: state?.data?.currency,
     guidedGrowth: (assumptions?.nearTermGrowth != null && isFinite(assumptions.nearTermGrowth))
       ? assumptions.nearTermGrowth : null,
     priceHistory:   data?.priceHistory   || [],
@@ -169,6 +170,7 @@ export async function recordBuy({ ticker, name, shares, buyPrice, buyDate, note,
     if (state?.ratioResult && !(await currentEstimate(ticker))) {
       const est = buildEstimate(state.ratioResult, {
         sectorType: state.sectorType,
+        currency: state.data?.currency,
         guidedGrowth: (state.assumptions?.nearTermGrowth != null && isFinite(state.assumptions.nearTermGrowth))
           ? state.assumptions.nearTermGrowth : null,
         priceHistory:   state.data?.priceHistory   || [],
@@ -345,6 +347,7 @@ export async function backfillSnapshot(position, analysis) {
 
   const est = buildEstimate(analysis.ratioResult, {
     sectorType: analysis.sectorType,
+    currency: analysis.data?.currency,
     priceHistory:   analysis.data?.priceHistory   || [],
     incomeHistory:  activeIncomeHistory(analysis.data),
     balanceHistory: activeBalanceHistory(analysis.data),

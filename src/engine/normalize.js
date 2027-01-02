@@ -419,6 +419,10 @@ function normalizeYahoo({ ticker, quote, summary, history, fts }) {
     const ni  = pick(row, 'netIncome', 'netIncomeCommonStockholders')
     const epsVal = pick(row, 'dilutedEPS', 'basicEPS')
     const ebd = pick(row, 'EBITDA', 'normalizedEBITDA')
+    // Pre-tax profit and tax are in the payload too; without them the tax rate
+    // (and every net-profit forecast built on it) had nothing to go on.
+    const pbtV = pick(row, 'pretaxIncome')
+    const taxV = pick(row, 'taxProvision')
     // fundamentalsTimeSeries is requested with module:'all', so gross profit and
     // cost of revenue ARE in the payload. They were previously hard-coded
     // unavailable — a leftover stub from the fts migration, not a decision.
@@ -437,6 +441,8 @@ function normalizeYahoo({ ticker, quote, summary, history, fts }) {
       otherIncome:     unavailable(),
       netProfit:       ni  != null ? src(ni)  : unavailable(),
       eps:             epsVal != null ? src(epsVal) : unavailable(),
+      ...(pbtV != null ? { profitBeforeTax: src(pbtV) } : {}),
+      ...(taxV != null ? { tax: src(taxV) } : {}),
     }
   }).filter(r => r.year && r.revenue.value != null)
     .sort((a, b) => a.year.localeCompare(b.year))
@@ -449,6 +455,29 @@ function normalizeYahoo({ ticker, quote, summary, history, fts }) {
   for (const e of (summary?.earnings?.financialsChart?.yearly || [])) {
     const row = incomeHistory.find(r => r.year === String(e.date))
     if (row && row.netProfit.value == null && e.earnings != null) row.netProfit = src(n(e.earnings))
+  }
+
+  // Yearly EPS where Yahoo gives none (its annual series dropped EPS): net
+  // profit ÷ that year's shares. Marked derived, so any Screener or filing
+  // EPS replaces it. Guarded against share counts not adjusted for a later
+  // split or bonus: a year whose count is over 1.5× away from the latest is
+  // skipped, and nothing is derived unless the latest year lands within 2× of
+  // Yahoo's own trailing EPS.
+  const sharesOf = row => pick(row, 'dilutedAverageShares', 'basicAverageShares', 'ordinarySharesNumber')
+    ?? (pick(row, 'shareIssued') != null ? pick(row, 'shareIssued') - (pick(row, 'treasurySharesNumber') ?? 0) : null)
+  const sharesByYear = Object.fromEntries(ftsYears.map(y => [y, sharesOf(ftsRows.find(r => yearOf(dateOf(r)) === y) || {})]))
+  const latestRow = [...incomeHistory].reverse().find(r => r.netProfit.value != null && sharesByYear[r.year] > 0)
+  const ttmEps = quote?.epsTrailingTwelveMonths
+  const latestShares = latestRow ? sharesByYear[latestRow.year] : null
+  const latestEps = latestRow ? latestRow.netProfit.value / latestShares : null
+  const consistent = latestEps != null && (!(ttmEps > 0) || !(latestEps > 0) || (latestEps / ttmEps > 0.5 && latestEps / ttmEps < 2))
+  if (consistent) {
+    for (const r of incomeHistory) {
+      const sh = sharesByYear[r.year]
+      if (r.eps.value != null || r.netProfit.value == null || !(sh > 0)) continue
+      if (sh / latestShares > 1.5 || latestShares / sh > 1.5) continue
+      r.eps = derived(r.netProfit.value / sh, 'Net profit ÷ shares (Yahoo)')
+    }
   }
 
   const balanceHistory = ftsYears.map(year => {

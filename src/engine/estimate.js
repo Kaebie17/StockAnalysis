@@ -24,6 +24,8 @@
 import { targetMultiple } from './targetMultiple.js'
 import { justifiedMultiples, preferredForm, averagePayoutPct, determineROEStart } from './justifiedMultiple.js'
 import { percentileSpread, filterRelativeOutliers } from './spread.js'
+import { closesOf, pairWithPublished, lastYears, meanSdBand, spanOf, publishedAt, BAND_YEARS } from './pointInTime.js'
+import { TAX_RATE_BY_MARKET } from './requiredReturn.js'
 import { activeValue } from './dataQuality.js'
 import { tableGrowthRate, tableRatioBasis, otherIncomeForecastBasis, latestRealRow, resolveAnnualRoe } from './formulas.js'
 
@@ -155,181 +157,67 @@ const yearOf = row => {
  * multiplying two different definitions of earnings together.
  */
 export function forwardPeBand(priceHistory = [], incomeHistory = [], opts = {}) {
-  const { fyEndMonth = 3, normBasis = 'reported', balanceHistory = null, conditionalFilter = null } = opts
-
-  const closes = (priceHistory || [])
-    .filter(p => p?.date && p.close > 0)
-    .map(p => ({ t: Date.parse(p.date), close: p.close }))
-    .filter(p => isFinite(p.t))
-    .sort((a, b) => a.t - b.t)
+  // Point-in-time trailing P/E (pointInTime.js): each day's price over the
+  // EPS published by that day, the last 5 years (opts.years; null = all),
+  // mean ± 1 SD. Applied to next year's EPS by the estimate — in a year that
+  // is the trailing EPS the multiple is measured on.
+  const { fyEndMonth = 3, normBasis = 'reported', balanceHistory = null, conditionalFilter = null, years = BAND_YEARS } = opts
+  const closes = closesOf(priceHistory)
   if (closes.length === 0) return null
 
-  const epsByYear = new Map()
-  const netProfitByYear = new Map()
-  // A loss year isn't excluded because it's an outlier to be filtered out —
-  // P/E is mathematically undefined for negative earnings, dividing by a
-  // negative number doesn't produce "a low multiple," it's a different,
-  // meaningless quantity for this purpose. So it's not usable as a
-  // year-to-price-against, but that's not the same as invisible: counted
-  // here and disclosed by the caller (own.excludedLossYears), rather than
-  // silently vanishing with nothing on screen saying a year was skipped.
+  const epsByYear = new Map(), netProfitByYear = new Map(), equityByYear = new Map()
   let excludedLossYears = 0
   for (const row of incomeHistory || []) {
     const y = yearOf(row), e = val(activeValue(row, 'eps', normBasis))
-    if (y == null) continue
-    if (e != null && e <= 0) { excludedLossYears++; continue }
-    if (e > 0) {
-      epsByYear.set(y, e)
-      const np = val(activeValue(row, 'netProfit', normBasis))
-      if (np != null) netProfitByYear.set(y, np)
-    }
+    if (y == null || e == null) continue
+    epsByYear.set(y, e)                       // loss years kept: prices after a loss year's results have no P/E
+    if (e <= 0) excludedLossYears++
+    const np = val(activeValue(row, 'netProfit', normBasis))
+    if (np != null) netProfitByYear.set(y, np)
   }
-  // Equity by year, only needed for the conditional-regime filter's ROE
-  // dimension — cheap to collect regardless of whether conditionalFilter is
-  // actually requested by the caller.
-  const equityByYear = new Map()
   for (const bRow of balanceHistory || []) {
-    const y = yearOf(bRow)
-    const eq = val(activeValue(bRow, 'totalEquity', normBasis))
+    const y = yearOf(bRow), eq = val(activeValue(bRow, 'totalEquity', normBasis))
     if (y != null && eq > 0) equityByYear.set(y, eq)
   }
 
-  const ratios = []
-  // Per-year buckets — the daily ratios AND that year's own forward growth/
-  // ROE, kept separate from the pooled `ratios` array above so the
-  // conditional-regime filter below (when requested) can pool only the
-  // ratios from years it actually judges comparable, rather than the whole
-  // history at once.
-  const yearBuckets = new Map()
-  let pairedYears = 0
-  // Consecutive-pair count — a year only has a forward EPS to price against if
-  // y+1 is ALSO on record, which is the precondition for pairing at all,
-  // separate from whether price history happens to overlap that window. A
-  // gapped paste (years present but not consecutive) fails here even with a
-  // long price history; thin price coverage fails at the overlap check below
-  // even with a full consecutive run. Tracked separately so the diagnostic
-  // below can tell the two apart instead of naming one wrong remedy for both.
-  let consecutivePairs = 0
-  // A missing y+1 only counts as a genuine gap if the series continues PAST
-  // it — the most recent year on record naturally has no "next" year yet
-  // (it hasn't happened), which isn't a gap, just where the series ends.
-  const sortedYears = [...epsByYear.keys()].sort((a, b) => a - b)
-  const missingYears = sortedYears.slice(0, -1)
-    .filter(y => !epsByYear.has(y + 1))
-    .map(y => y + 1)
-  for (const [y] of epsByYear) {
-    const nextEps = epsByYear.get(y + 1)
-    if (!(nextEps > 0)) continue
-    consecutivePairs++
-    const end   = Date.UTC(y, fyEndMonth, 0)
-    const start = Date.UTC(y - 1, fyEndMonth, 1)
-    const bucket = []
-    for (const c of closes) {
-      if (c.t < start || c.t > end) continue
-      const pe = c.close / nextEps
-      if (pe > 0) { ratios.push(pe); bucket.push(pe) }
-    }
-    if (bucket.length) {
-      pairedYears++
-      // The fundamentals a market pricing THIS pair would actually be
-      // betting on: the growth that turns year y's EPS into year y+1's
-      // (the forward growth this observation implicitly prices), and ROE
-      // contemporaneous with the EPS being priced (year y+1). Null when the
-      // inputs to compute either aren't available — a year missing these
-      // still contributes its ratios to the unconditioned band above, it
-      // just can't be judged comparable-or-not by the filter below.
-      const epsY = epsByYear.get(y)
-      const growth = epsY > 0 ? (nextEps / epsY - 1) : null
-      const npNext = netProfitByYear.get(y + 1)
-      const eqNext = equityByYear.get(y + 1)
-      const roe = (npNext != null && eqNext > 0) ? (npNext / eqNext) * 100 : null
-      yearBuckets.set(y, { ratios: bucket, growth, roe })
-    }
-  }
+  const obs = lastYears(pairWithPublished(closes, [...epsByYear.keys()], fyEndMonth)
+    .filter(p => epsByYear.get(p.fy) > 0)
+    .map(p => ({ t: p.t, m: p.close / epsByYear.get(p.fy), fy: p.fy })), years)
 
-  // Diagnose WHY a band can't be built — three distinct causes, three
-  // different remedies, and only the first two are things pasting more data
-  // fixes at all:
-  //   1. Too few years of earnings on record at all.
-  //   2. Enough years, but gaps between them break the year-to-year+1 pairing.
-  //   3. A full consecutive run of years, but price history still doesn't
-  //      overlap enough of them — not something pasting statements can fix
-  //      (there's no price history to paste), most often because the pasted
-  //      years reach back further than this stock has actually traded.
-  //
-  // Two paired years is the arithmetic minimum a percentile band needs — one
-  // year is a single point with no low and no high. Every threshold above
-  // that was a judgement call the user is better placed to make: the span
-  // travels with the band, so a two-year window is visible as one and can be
-  // weighed accordingly.
+  // Per published year: its multiples, with that year's EPS growth and ROE.
+  const yearBuckets = new Map()
+  for (const o of obs) {
+    if (!yearBuckets.has(o.fy)) {
+      const e = epsByYear.get(o.fy), ePrev = epsByYear.get(o.fy - 1)
+      const np = netProfitByYear.get(o.fy), eq = equityByYear.get(o.fy)
+      yearBuckets.set(o.fy, { ratios: [], growth: e > 0 && ePrev > 0 ? e / ePrev - 1 : null, roe: np != null && eq > 0 ? (np / eq) * 100 : null })
+    }
+    yearBuckets.get(o.fy).ratios.push(o.m)
+  }
+  const pairedYears = yearBuckets.size
   const MIN_PAIRED_YEARS = 2
   if (pairedYears < MIN_PAIRED_YEARS) {
+    const positive = [...epsByYear.values()].filter(e => e > 0).length
     const lossNote = excludedLossYears > 0
-      ? ` (${excludedLossYears} loss year${excludedLossYears === 1 ? '' : 's'} also on record — excluded, P/E undefined for negative earnings)`
-      : ''
-    const reason =
-      epsByYear.size < MIN_PAIRED_YEARS + 1
-        ? `${epsByYear.size} year${epsByYear.size === 1 ? '' : 's'} of earnings gives no range to measure${lossNote} — paste the Screener tables for a fuller history`
-        : consecutivePairs < MIN_PAIRED_YEARS
-        ? `${epsByYear.size} years of earnings on record, but gaps between them` +
-          `${missingYears.length ? ` (missing ${[...new Set(missingYears)].sort().join(', ')})` : ''}` +
-          ` break the year-over-year pairing — paste the missing years to fill them in`
-        : `${consecutivePairs} consecutive year${consecutivePairs === 1 ? '' : 's'} of earnings exist, but price history only overlaps ` +
-          `${pairedYears} of them — more likely this stock's trading history than its statement history; pasting more Screener tables won't extend it`
-    return { insufficient: true, pairedYears, consecutivePairs, samples: ratios.length,
+      ? ` (${excludedLossYears} loss year${excludedLossYears === 1 ? '' : 's'} on record — no P/E after a loss)` : ''
+    const reason = positive < MIN_PAIRED_YEARS
+      ? `${positive} year${positive === 1 ? '' : 's'} of positive earnings gives no range to measure${lossNote} — paste the Screener tables for a fuller history`
+      : `only ${pairedYears} year${pairedYears === 1 ? '' : 's'} of prices after published earnings${lossNote} — too few for a range`
+    return { insufficient: true, pairedYears, consecutivePairs: pairedYears, samples: obs.length,
              earningsYears: epsByYear.size, priceDays: closes.length, excludedLossYears, reason }
   }
 
-  // A contaminated YEAR (a mid-year EPS restatement, a stub year producing a
-  // near-zero denominator) puts an entire cluster of ratios at the same wrong
-  // level — not isolated single-day noise percentile trimming alone would
-  // catch, since percentiles only shave the most extreme individual points,
-  // not a whole block sitting together away from the rest. Filtering on
-  // distance from the RAW median first (median is itself robust to a
-  // contaminated MINORITY of the data — the exact shape a single bad year
-  // produces among several years of paired data) removes that cluster before
-  // the percentiles are measured. Shared with pbBand and peerBand — see
-  // spread.js.
-  const cleaned = filterRelativeOutliers(ratios, { multiple: OUTLIER_MULTIPLE, minKeep: 20 })
-  const ps = percentileSpread(cleaned, { preferredSamples: 100 })
-  // Below percentileSpread's own structural floor despite enough paired
-  // years — practically unreachable (each paired year contributes up to a
-  // year's worth of daily ratios), but not assumed.
-  if (!ps) {
-    return { insufficient: true, pairedYears, samples: ratios.length,
-             earningsYears: epsByYear.size, priceDays: closes.length, excludedLossYears,
-             reason: `only ${ratios.length} priced day${ratios.length === 1 ? '' : 's'} overlap the paired years — too few to measure a range` }
+  const band = meanSdBand(obs.map(o => o.m), { digits: 1 })
+  if (!band) {
+    return { insufficient: true, pairedYears, samples: obs.length, earningsYears: epsByYear.size, priceDays: closes.length, excludedLossYears,
+             reason: `only ${obs.length} priced day${obs.length === 1 ? '' : 's'} after published earnings — too few to measure a range` }
   }
-  // Percentiles, not min/max: one panic day or one melt-up shouldn't define the
-  // band the whole projection hangs off.
-  const result = {
-    low: round(ps.low, 1), median: round(ps.median, 1), high: round(ps.high, 1),
-    samples: ps.count,
-    // How many years the band actually spans, so a three-year window and
-    // a nine-year one can be told apart downstream.
-    spanYears: pairedYears,
-    // Real data, computed regardless — but a band from fewer than 100
-    // pooled daily observations is disclosed as thinner than ideal
-    // rather than hidden.
-    thin: ps.thin,
-    // Years where P/E is undefined (negative earnings) — declined,
-    // not silently dropped. See the comment on epsByYear above.
-    excludedLossYears,
-  }
+  const result = { ...band, spanYears: spanOf(obs), excludedLossYears, basis: 'trailing' }
 
-  // Conditional-regime filter (opt-in via conditionalFilter) — the band
-  // above answers "what has this stock traded at, ever"; this answers "what
-  // has it traded at in years whose growth/ROE resembles the year being
-  // forecast." A historical high traded off a near-zero earnings base, or a
-  // crisis-year collapse-and-recovery, describes a regime the forecast year
-  // may not be in at all — pooling it into an unconditioned percentile band
-  // and calling that band the FORWARD range is exactly the distortion this
-  // exists to correct. Kept as a strictly additive field: existing callers
-  // that don't pass conditionalFilter see no change to what's returned above.
+  // Comparable regimes: only the years whose EPS growth and ROE were close to
+  // the forecast's (distance in units of each measure's own spread).
   if (conditionalFilter && conditionalFilter.forecastGrowth != null && conditionalFilter.forecastRoe != null) {
     const buckets = [...yearBuckets.entries()]
-    const growthVals = buckets.map(([, b]) => b.growth).filter(g => g != null)
-    const roeVals = buckets.map(([, b]) => b.roe).filter(r => r != null)
     const madOf = arr => {
       if (arr.length < 2) return null
       const sorted = [...arr].sort((a, b) => a - b)
@@ -337,54 +225,27 @@ export function forwardPeBand(priceHistory = [], incomeHistory = [], opts = {}) 
       const devs = arr.map(x => Math.abs(x - median)).sort((a, b) => a - b)
       return devs[Math.floor(devs.length / 2)]
     }
-    // Floors, not derived constants — a company whose growth or ROE has
-    // barely varied across its own history would otherwise divide by a
-    // near-zero MAD and make the filter pathological (any tiny deviation
-    // reading as "incomparable"). 1 percentage point on each axis is a
-    // disclosed governance floor, same standing as COMPARABLE_REGIME_DISTANCE
-    // below, not a statistically fitted number.
-    const gScale = Math.max(madOf(growthVals) ?? 0, 0.01)
-    const rScale = Math.max(madOf(roeVals) ?? 0, 1.0)
-    // Governance convention, not a discovered statistical threshold — one
-    // robust standardized unit of joint growth/ROE distance counts as
-    // "comparable." A year missing one dimension is judged on the other
-    // alone rather than excluded outright (a company with unmeasurable ROE
-    // some years shouldn't lose those years from the filter entirely).
+    const gScale = Math.max(madOf(buckets.map(([, b]) => b.growth).filter(g => g != null)) ?? 0, 0.01)
+    const rScale = Math.max(madOf(buckets.map(([, b]) => b.roe).filter(r => r != null)) ?? 0, 1.0)
     const COMPARABLE_REGIME_DISTANCE = 1.0
-    const considered = []
-    const comparable = []
+    const considered = [], comparable = []
     for (const [y, b] of buckets) {
       if (b.growth == null && b.roe == null) continue
       considered.push(y)
       const gTerm = b.growth != null ? (b.growth - conditionalFilter.forecastGrowth) / gScale : 0
       const rTerm = b.roe != null ? (b.roe - conditionalFilter.forecastRoe) / rScale : 0
-      const d = Math.sqrt(gTerm * gTerm + rTerm * rTerm)
-      if (d <= COMPARABLE_REGIME_DISTANCE) comparable.push(y)
+      if (Math.sqrt(gTerm * gTerm + rTerm * rTerm) <= COMPARABLE_REGIME_DISTANCE) comparable.push(y)
     }
-    // Confidence tiers, same standing as targetMultiple.js's own
-    // fragile/moderate/stronger labels — descriptive of how much evidence
-    // backs the band, not a statistical guarantee. Below 3 retained years a
-    // percentile band is dominated by individual observations (the same
-    // MIN_PAIRED_YEARS-style floor the unconditioned band already respects).
     const retainedCount = comparable.length
     const confidence = retainedCount >= 5 ? 'usable' : retainedCount >= 3 ? 'weak' : 'none'
     const conditionalOwn = { observationsConsidered: considered.length, observationsRetained: retainedCount, confidence }
     if (confidence !== 'none') {
-      const pooled = comparable.flatMap(y => yearBuckets.get(y).ratios)
-      const cCleaned = filterRelativeOutliers(pooled, { multiple: OUTLIER_MULTIPLE, minKeep: Math.min(20, pooled.length) })
-      const cPs = percentileSpread(cCleaned, { minSamples: 2, preferredSamples: 100 })
-      if (cPs) {
-        conditionalOwn.low = round(cPs.low, 1)
-        conditionalOwn.median = round(cPs.median, 1)
-        conditionalOwn.high = round(cPs.high, 1)
-        conditionalOwn.samples = cPs.count
-      } else {
-        conditionalOwn.confidence = 'none'
-      }
+      const cBand = meanSdBand(comparable.flatMap(y => yearBuckets.get(y).ratios), { digits: 1, minSamples: 2 })
+      if (cBand) Object.assign(conditionalOwn, { low: cBand.low, median: cBand.median, high: cBand.high, samples: cBand.samples })
+      else conditionalOwn.confidence = 'none'
     }
     result.conditionalOwn = conditionalOwn
   }
-
   return result
 }
 
@@ -400,34 +261,10 @@ export function forwardPeBand(priceHistory = [], incomeHistory = [], opts = {}) 
  * `getApplicableModels` already excludes P/E-style models for lenders in the
  * valuation layer; this brings the estimate into line.
  */
-/**
- * Has the market repriced the stock? When the last 6 months' median multiple
- * sits outside the long-run range (15th–85th percentile of every day), that
- * range describes a stock the market no longer prices — the last 12 months'
- * are used instead. @returns { values, note } or null (no regime change)
- */
-export function recentRegime(obs, { recentMonths = 6, windowMonths = 12 } = {}) {
-  if (!obs?.length) return null
-  const tEnd = Math.max(...obs.map(o => o.t))
-  const all = obs.map(o => o.m).sort((a, b) => a - b)
-  const q = p => all[Math.min(all.length - 1, Math.floor(p * all.length))]
-  const recent = obs.filter(o => o.t >= tEnd - recentMonths * 30 * DAY_MS).map(o => o.m).sort((a, b) => a - b)
-  if (recent.length < 60) return null
-  const med = recent[Math.floor(recent.length / 2)]
-  const lo = q(0.15), hi = q(0.85)
-  if (med >= lo && med <= hi) return null
-  const values = obs.filter(o => o.t >= tEnd - windowMonths * 30 * DAY_MS).map(o => o.m)
-  return { values, note: `the last ${windowMonths} months — its multiple has stayed ${med < lo ? 'below' : 'above'} its long-run ${round(lo, 1)}–${round(hi, 1)}× range for ${recentMonths}+ months, so the market has repriced it` }
-}
-const DAY_MS = 86400000
 
 export function pbBand(priceHistory = [], balanceHistory = [], incomeHistory = [], opts = {}) {
   const { fyEndMonth = 3 } = opts
-  const closes = (priceHistory || [])
-    .filter(p => p?.date && p.close > 0)
-    .map(p => ({ t: Date.parse(p.date), close: p.close }))
-    .filter(p => isFinite(p.t))
-    .sort((a, b) => a.t - b.t)
+  const closes = closesOf(priceHistory)
   if (closes.length === 0) return null
 
   // Book per share by fiscal year. Share count comes from profit ÷ EPS, the
@@ -457,43 +294,13 @@ export function pbBand(priceHistory = [], balanceHistory = [], incomeHistory = [
   }
   if (bpsByYear.size === 0) return null
 
-  const obs = []   // { t, m } — each close over the book at the end of the year it trades in
-  const lastYear = Math.max(...bpsByYear.keys())
-  // Closes since the latest year end trade in a year whose closing book isn't
-  // reported yet: it's estimated as the latest book grown a year (opts.
-  // currentYearGrowth, the estimate's own book growth), so every observation
-  // is on the same basis. Without a growth rate, those closes are left out.
-  const g = opts.currentYearGrowth
-  const sinceLast = g != null && isFinite(g) && g > -1 ? bpsByYear.get(lastYear) * (1 + g) : null
-  for (const [y, bps] of [...bpsByYear, ...(sinceLast > 0 ? [[lastYear + 1, sinceLast]] : [])]) {
-    if (!(bps > 0)) continue
-    const end = Date.UTC(y, fyEndMonth, 0)
-    const start = Date.UTC(y - 1, fyEndMonth, 1)
-    for (const c of closes) {
-      if (c.t < start || c.t > end) continue
-      const pb = c.close / bps
-      if (pb > 0) obs.push({ t: c.t, m: pb })
-    }
-  }
-  // opts.regime: false for the re-rating check, which compares today against the long-run range.
-  const regime = opts.regime === false ? null : recentRegime(obs)
-  const ratios = regime ? regime.values : obs.map(o => o.m)
-  // Same relative outlier filter as forwardPeBand, for the same reason: a
-  // fixed absolute ceiling (this used to be a flat 0.2-12x) is a judgement
-  // about what the market is allowed to pay that has no basis, and would
-  // silently discard every real observation for a stock that genuinely
-  // trades outside it (a high-growth compounder above 12x book is unusual
-  // but real, not a data artifact) — exactly the mistake already found and
-  // fixed for P/E. Measured from the stock's OWN distribution instead;
-  // shared implementation in spread.js.
-  const cleaned = filterRelativeOutliers(ratios, { multiple: OUTLIER_MULTIPLE, minKeep: 20 })
-  const ps = percentileSpread(cleaned, { preferredSamples: 100 })
-  if (!ps) return null
-  return { low: round(ps.low, 2), median: round(ps.median, 2), high: round(ps.high, 2),
-           samples: ps.count, regime: regime ? regime.note : null,
-           // Real data, computed regardless — a band from fewer than 100
-           // pooled daily observations is disclosed as thin, not hidden.
-           thin: ps.thin,
+  // Point-in-time trailing P/B (pointInTime.js): each day's price over the
+  // book value per share published by that day, the last 5 years, mean ± 1 SD.
+  const obs = lastYears(pairWithPublished(closes, [...bpsByYear.keys()], fyEndMonth)
+    .map(p => ({ t: p.t, m: p.close / bpsByYear.get(p.fy) })), opts.years === undefined ? BAND_YEARS : opts.years)
+  const band = meanSdBand(obs.map(o => o.m))
+  if (!band) return null
+  return { ...band, spanYears: spanOf(obs), basis: 'trailing',
            // Excluded, not silently dropped — see the comment on bpsByYear above.
            excludedNegativeEquityYears, excludedLossYears }
 }
@@ -515,11 +322,7 @@ export function pbBand(priceHistory = [], balanceHistory = [], incomeHistory = [
  */
 export function evMultipleBand(priceHistory = [], incomeHistory = [], balanceHistory = [], opts = {}) {
   const { fyEndMonth = 3, metric = 'ev-ebitda', normBasis = 'reported' } = opts
-  const closes = (priceHistory || [])
-    .filter(p => p?.date && p.close > 0)
-    .map(p => ({ t: Date.parse(p.date), close: p.close }))
-    .filter(p => isFinite(p.t))
-    .sort((a, b) => a.t - b.t)
+  const closes = closesOf(priceHistory)
   if (closes.length === 0) return null
 
   const byYear = new Map()
@@ -545,31 +348,15 @@ export function evMultipleBand(priceHistory = [], incomeHistory = [], balanceHis
   }
   if (byYear.size === 0) return null
 
-  const obs = []
-  const lastYear = Math.max(...byYear.keys())
-  // Closes since the latest year end: against that year's EBITDA/revenue,
-  // estimated as the latest year's grown by opts.currentYearGrowth — the same
-  // basis as every other year (pbBand). Without a growth rate they're left out.
-  const g = opts.currentYearGrowth
-  const last = byYear.get(lastYear)
-  const years = [...byYear]
-  if (g != null && isFinite(g) && g > -1 && last) years.push([lastYear + 1, { ...last, denom: last.denom * (1 + g) }])
-  for (const [y, { shares, denom, netDebt }] of years) {
-    const end = Date.UTC(y, fyEndMonth, 0)
-    const start = Date.UTC(y - 1, fyEndMonth, 1)
-    for (const c of closes) {
-      if (c.t < start || c.t > end) continue
-      const ev = c.close * shares + netDebt
-      const m = ev / denom
-      if (m > 0) obs.push({ t: c.t, m })
-    }
-  }
-  const ratios = obs.map(o => o.m)
-  const cleaned = filterRelativeOutliers(ratios, { multiple: OUTLIER_MULTIPLE, minKeep: 20 })
-  const ps = percentileSpread(cleaned, { preferredSamples: 100 })
-  if (!ps) return null
-  return { low: round(ps.low, 2), median: round(ps.median, 2), high: round(ps.high, 2),
-           samples: ps.count, thin: ps.thin, excludedYears }
+  // Point-in-time trailing (pointInTime.js): each day's enterprise value
+  // (price × that year's shares + net debt) over the EBITDA/revenue published
+  // by that day, the last 5 years, mean ± 1 SD.
+  const obs = lastYears(pairWithPublished(closes, [...byYear.keys()], fyEndMonth)
+    .map(p => { const { shares, denom, netDebt } = byYear.get(p.fy); return { t: p.t, m: (p.close * shares + netDebt) / denom } }),
+    opts.years === undefined ? BAND_YEARS : opts.years)
+  const band = meanSdBand(obs.map(o => o.m))
+  if (!band) return null
+  return { ...band, spanYears: spanOf(obs), basis: 'trailing', excludedYears }
 }
 
 // "Near zero" relative to the company's OWN normal scale — a flat rupee
@@ -663,23 +450,11 @@ export function measurePeDiagnostics(incomeHistory = [], basis = 'reported', pri
   // (price during fiscal year y ÷ year y's own reported EPS, April-March,
   // loss years excluded since P/E is undefined there) — exposed here as a
   // raw measurement only, no threshold attached, same as everything else
-  // in this function. Inherits the same look-ahead-timing question already
-  // flagged for multipleSpread/pbBand (a mid-year price divided by a
-  // full-year EPS not yet reported at that point) — this diagnostic doesn't
-  // attempt to independently fix that, just reuses the existing convention.
-  const closes = (priceHistory || [])
-    .filter(p => p?.date && p.close > 0)
-    .map(p => ({ t: Date.parse(p.date), close: p.close }))
-    .filter(p => isFinite(p.t))
-  const peRatios = []
-  for (const r of rows) {
-    if (!(r.eps > 0)) continue
-    const start = Date.UTC(r.year - 1, 3, 1), end = Date.UTC(r.year, 3, 0)
-    for (const c of closes) {
-      if (c.t < start || c.t > end) continue
-      peRatios.push(c.close / r.eps)
-    }
-  }
+  // in this function. Point-in-time (pointInTime.js): each price over the EPS
+  // published by that day — no price set against a figure reported later.
+  const epsOf = new Map(rows.map(r => [r.year, r.eps]))
+  const peRatios = pairWithPublished(closesOf(priceHistory), [...epsOf.keys()])
+    .filter(p => epsOf.get(p.fy) > 0).map(p => p.close / epsOf.get(p.fy))
   let peMedian = null, peMAD = null, peDispersion = null
   if (peRatios.length >= 4) {
     const sortedPe = [...peRatios].sort((a, b) => a - b)
@@ -902,6 +677,15 @@ const REVENUE_TRIGGERS = new Set(['quarterly-auto', 'quarterly-manual', 'quarter
 // applies only to the model priced on that kind. Older ones, saved without
 // their kind, still apply.
 const ownMultiple = (v, metric, own) => (v != null && (!metric || metric === own) ? v : null)
+// The peer-weight slider, the same in every model: pull the own band toward
+// the peers' band of the SAME multiple (0 = own history only, 1 = peers only).
+function blendToward(own, peer, weight) {
+  const w = Math.max(0, Math.min(1, weight ?? 0))
+  if (!(own?.base > 0) || !(w > 0) || !(peer?.median > 0)) return null
+  const mix = (a, b) => round((1 - w) * a + w * b, 2)
+  return { low: mix(own.low, peer.low ?? peer.median), base: mix(own.base, peer.median), high: mix(own.high, peer.high ?? peer.median) }
+}
+const blendLabel = (weight, peer) => ` — blended ${Math.round(Math.max(0, Math.min(1, weight)) * 100)}% toward ${peer.count} peers' median ${round(peer.median, 1)}×`
 
 export function buildLenderEstimate(ratioResult, opts = {}) {
   const { priceHistory = [], incomeHistory = [], balanceHistory = [], years = 1, basis } = opts
@@ -968,7 +752,7 @@ export function buildLenderEstimate(ratioResult, opts = {}) {
 
   // Same basis as the projection this band is applied to — see forwardPeBand's
   // docblock for why forcing this to reported regardless of the toggle was wrong.
-  const band = pbBand(priceHistory, balanceHistory, incomeHistory, { currentYearGrowth: growth })
+  const band = pbBand(priceHistory, balanceHistory, incomeHistory)
   const currentPb = ratioResult?.ratios?.pb?.value ?? (price > 0 ? price / bps : null)
   // Spread width when no measured P/B band exists: this stock's own price
   // dispersion (needs only closes, not paired book value — clears where the
@@ -1000,7 +784,7 @@ export function buildLenderEstimate(ratioResult, opts = {}) {
       excl.push(`${band.excludedNegativeEquityYears} negative-equity year${band.excludedNegativeEquityYears === 1 ? '' : 's'} (P/B undefined)`)
     if (band.excludedLossYears > 0)
       excl.push(`${band.excludedLossYears} loss year${band.excludedLossYears === 1 ? '' : 's'} (share count undeterminable)`)
-    multipleLabel = (band.regime ? `its P/B over ${band.regime} (${band.samples} days)` : `its own P/B range (${band.samples} days)`) +
+    multipleLabel = `its ${band.spanYears}-year average P/B ± 1 SD (${band.samples} trading days)` +
       (excl.length ? ` (excludes ${excl.join(', ')})` : '')
     thinDispersion = !!band.thin
   } else if (currentPb > 0) {
@@ -1048,7 +832,7 @@ export function buildLenderEstimate(ratioResult, opts = {}) {
     degraded.push(`A revenue-growth revision (${round(opts.growthOverride * 100, 1)}%, ${opts.overrideLabel || 'applied'}) is not used: a lender's book grows at ROE × retention`)
 
   return {
-    ok: true, model: 'lender', regime: !!band?.regime,
+    ok: true, model: 'lender',
     createdAt: Date.now(), horizonYears: years,
     priceAtEstimate: round(price),
     bookPerShare: round(bps), forwardBook: round(forwardBook),
@@ -1148,17 +932,14 @@ export function multipleSpread(priceHistory = [], incomeHistory = [], field = 'e
     .filter(p => isFinite(p.t))
   if (closes.length === 0) return null
 
-  const ratios = []
+  // Point-in-time (pointInTime.js): each close over the figure published by then.
+  const denomByYear = new Map()
   for (const row of incomeHistory || []) {
-    const y = yearOf(row)
-    const denom = val(row?.[field])
-    if (y == null || !(denom > 0)) continue
-    const start = Date.UTC(y - 1, 3, 1), end = Date.UTC(y, 3, 0)
-    for (const c of closes) {
-      if (c.t < start || c.t > end) continue
-      ratios.push(c.close / denom)
-    }
+    const y = yearOf(row), denom = val(row?.[field])
+    if (y != null && denom > 0) denomByYear.set(y, denom)
   }
+  const ratios = lastYears(pairWithPublished([...closes].sort((a, b) => a.t - b.t), [...denomByYear.keys()])
+    .map(p => ({ t: p.t, m: p.close / denomByYear.get(p.fy) }))).map(o => o.m)
   const ps = percentileSpread(ratios, { preferredSamples: 100 })
   if (!ps || !(ps.median > 0)) return null
   const lo = ps.low / ps.median, hi = ps.high / ps.median
@@ -1280,7 +1061,8 @@ export function buildCyclicalEstimate(ratioResult, opts = {}) {
   // through-cycle multiple too — the median of what the market paid across the
   // same span, not today's. Same basis (reported/normalized, per the toggle)
   // as the projection too — see forwardPeBand's docblock.
-  const bandRaw = forwardPeBand(priceHistory, incomeHistory)
+  // Through-cycle: every year on record, not the last 5 — a cycle can run longer.
+  const bandRaw = forwardPeBand(priceHistory, incomeHistory, { years: null })
   const band = bandRaw?.insufficient ? null : bandRaw
   // Spread width: the real through-cycle band's own shape when one exists
   // (this override branch previously ignored `band` even when available and
@@ -1300,8 +1082,10 @@ export function buildCyclicalEstimate(ratioResult, opts = {}) {
     multiples = { low: round(multipleOverride * spread.lo, 1), base: multipleOverride, high: round(multipleOverride * spread.hi, 1) }
     multipleBasis = 'revision'; multipleLabel = `your re-rating (${round(multipleOverride, 1)}×)`
   } else if (band) {
-    multiples = { low: band.low, base: band.median, high: band.high }
-    multipleBasis = 'observed'; multipleLabel = `through-cycle P/E (${band.samples} days)`
+    const ownM = { low: band.low, base: band.median, high: band.high }
+    const blended = blendToward(ownM, peerBand, opts.peerWeight)
+    multiples = blended || ownM
+    multipleBasis = 'observed'; multipleLabel = `through-cycle average P/E ± 1 SD over ${band.spanYears} years (${band.samples} days)` + (blended ? blendLabel(opts.peerWeight, peerBand) : '')
     thinDispersion = !!band.thin
   } else if (peerBand?.median > 0) {
     multiples = { low: peerBand.low, base: peerBand.median, high: peerBand.high }
@@ -1407,7 +1191,7 @@ export function buildEvEbitdaEstimate(ratioResult, opts = {}) {
   let forwardEbitda = null, growthInfo = null
   if (growthOverride == null && years === 1) {
     const waterfall = buildWaterfallForecast(
-      { reportedIncomeHistory: incomeHistory, balanceHistory, basis },
+      { reportedIncomeHistory: incomeHistory, balanceHistory, basis, currency: opts.currency },
       { incomeHistory: opts.incomeHistory }
     )
     if (waterfall?.ebitda > 0) {
@@ -1431,15 +1215,26 @@ export function buildEvEbitdaEstimate(ratioResult, opts = {}) {
   }
   const growth = growthInfo.growth
 
-  let multiple, multipleBasis, multipleLabel
+  // Its own 5-year EV/EBITDA band first (the standard), pulled toward the
+  // peers' EV/EBITDA by the slider; today's multiple only without a band.
+  // Peers' P/E is never used as an EV multiple: opts.evEbitdaPeerBand.
+  const evPeer = opts.evEbitdaPeerBand
+  const ownEv = evMultipleBand(opts.priceHistory, incomeHistory, balanceHistory, { metric: 'ev-ebitda', normBasis: basis })
+  let multiple, multipleBasis, multipleLabel, bandMultiples = null
   if (multipleOverride > 0) {
     multiple = multipleOverride
     multipleBasis = 'revision'; multipleLabel = `your re-rating (${round(multiple, 1)}× EBITDA)`
+  } else if (ownEv?.median > 0) {
+    const ownM = { low: ownEv.low, base: ownEv.median, high: ownEv.high }
+    const blended = blendToward(ownM, evPeer, opts.peerWeight)
+    bandMultiples = blended || ownM
+    multiple = bandMultiples.base
+    multipleBasis = 'observed'; multipleLabel = `its ${ownEv.spanYears}-year average EV/EBITDA ± 1 SD (${ownEv.samples} trading days)` + (blended ? blendLabel(opts.peerWeight, evPeer) : '')
   } else if (currentEvEbitda > 0) {
     multiple = currentEvEbitda
     multipleBasis = 'current'; multipleLabel = `current EV/EBITDA (${round(currentEvEbitda, 1)}×)`
-  } else if (peerBand?.median > 0) {
-    multiple = peerBand.median
+  } else if (evPeer?.median > 0) {
+    multiple = evPeer.median
     multipleBasis = 'peer'; multipleLabel = 'peer EV/EBITDA'
   } else return null
 
@@ -1477,8 +1272,8 @@ export function buildEvEbitdaEstimate(ratioResult, opts = {}) {
   // paired EBITDA — clears where multipleSpread can't) rather than a flat
   // ±15%; declines (null, caller falls through to the generic chain) if
   // even that isn't measurable.
-  let sp = multipleSpread(opts.priceHistory, opts.incomeHistory, 'ebitda')
-  let thinSpread = !!sp?.thin
+  let sp = bandMultiples ? { lo: bandMultiples.low / bandMultiples.base, hi: bandMultiples.high / bandMultiples.base } : multipleSpread(opts.priceHistory, opts.incomeHistory, 'ebitda')
+  let thinSpread = bandMultiples ? !!ownEv?.thin : !!sp?.thin
   if (!sp) {
     const dd = priceDispersion(opts.priceHistory)
     if (dd == null) return null
@@ -1558,9 +1353,17 @@ export function buildEvSalesEstimate(ratioResult, opts = {}) {
   if (!(revenue > 0) || !(shares > 0) || !(price > 0)) return null
 
   const currentEvSales = ev > 0 ? ev / revenue : null
+  // Same order as EV/EBITDA: your re-rating, its own 5-year EV/Sales band
+  // (blended toward peers' EV/Sales by the slider), today's, then peers'.
+  const salesPeer = opts.evSalesPeerBand
+  const ownSales = multipleOverride > 0 ? null : evMultipleBand(opts.priceHistory, incomeHistory, balanceHistory, { metric: 'ev-sales', normBasis: basis })
+  const salesOwnM = ownSales?.median > 0 ? { low: ownSales.low, base: ownSales.median, high: ownSales.high } : null
+  const salesBlended = salesOwnM ? blendToward(salesOwnM, salesPeer, opts.peerWeight) : null
+  const bandMultiplesS = salesBlended || salesOwnM
   const multiple = multipleOverride > 0 ? multipleOverride
+    : bandMultiplesS ? bandMultiplesS.base
     : currentEvSales > 0 ? currentEvSales
-    : peerBand?.median > 0 ? peerBand.median : null
+    : salesPeer?.median > 0 ? salesPeer.median : null
   if (!(multiple > 0)) return null
 
   const growthInfo = growthOverride != null
@@ -1585,7 +1388,7 @@ export function buildEvSalesEstimate(ratioResult, opts = {}) {
   // Falls back to the net-profit burn rate where the waterfall can't run at
   // all (no EBITDA-margin history) — flagged, not silent.
   const wf = buildWaterfallForecast(
-    { reportedIncomeHistory: incomeHistory, balanceHistory, basis },
+    { reportedIncomeHistory: incomeHistory, balanceHistory, basis, currency: opts.currency },
     { incomeHistory: opts.incomeHistory }
   )
   let forwardNetDebt, netDebtSource
@@ -1603,8 +1406,8 @@ export function buildEvSalesEstimate(ratioResult, opts = {}) {
   // Same fallback chain as the other models: this stock's own measured
   // multiple spread, else its price dispersion, else decline rather than
   // assert a flat ±25%.
-  let sp = multipleSpread(opts.priceHistory, opts.incomeHistory, 'revenue')
-  let thinSpread = !!sp?.thin
+  let sp = bandMultiplesS && !(multipleOverride > 0) ? { lo: bandMultiplesS.low / bandMultiplesS.base, hi: bandMultiplesS.high / bandMultiplesS.base } : multipleSpread(opts.priceHistory, opts.incomeHistory, 'revenue')
+  let thinSpread = bandMultiplesS ? !!ownSales?.thin : !!sp?.thin
   if (!sp) {
     const dd = priceDispersion(opts.priceHistory)
     if (dd == null) return null
@@ -1636,8 +1439,10 @@ export function buildEvSalesEstimate(ratioResult, opts = {}) {
     growthLabel: growthInfo.label,
     dilutionPct: 0, dilutionLabel: 'not modelled',
     multiples: { low: round(multiple * sp.lo, 2), base: round(multiple, 2), high: round(multiple * sp.hi, 2) },
-    multipleBasis: multipleOverride > 0 ? 'revision' : currentEvSales > 0 ? 'current' : 'peer',
-    multipleLabel: `EV/Sales ${round(multiple, 2)}×`,
+    multipleBasis: multipleOverride > 0 ? 'revision' : bandMultiplesS ? 'observed' : currentEvSales > 0 ? 'current' : 'peer',
+    multipleLabel: multipleOverride > 0 ? `your re-rating (${round(multiple, 2)}× sales)`
+      : bandMultiplesS ? `its ${ownSales.spanYears}-year average EV/Sales ± 1 SD (${ownSales.samples} trading days)` + (salesBlended ? blendLabel(opts.peerWeight, salesPeer) : '')
+      : `EV/Sales ${round(multiple, 2)}×`,
     target,
     upside: {
       low:  round(((target.low - price) / price) * 100, 1),
@@ -1908,7 +1713,10 @@ export function buildWaterfallForecast(data, opts = {}) {
   // 0.2% — net profit was landing barely below pre-tax profit, silently
   // inflating every waterfall-based estimate for any company with a normal
   // (non-near-zero) tax rate.
-  let taxRate = taxBasis.value != null ? Math.max(0, Math.min(1, taxBasis.value)) : 0
+  // No tax history at all: the statutory rate (requiredReturn.js), not 0% —
+  // 0% was a made-up figure that overstated every such forecast by the tax.
+  const statutory = TAX_RATE_BY_MARKET[data?.currency === 'INR' ? 'IN' : 'US']
+  let taxRate = taxBasis.value != null ? Math.max(0, Math.min(1, taxBasis.value)) : statutory
   const tax1 = pbt1 > 0 ? pbt1 * taxRate : 0
   const netProfit1 = pbt1 - tax1
 
@@ -1964,7 +1772,7 @@ export function buildWaterfallForecast(data, opts = {}) {
       netInterestToRevenuePct: interestBasis.value != null ? round(interestBasis.value, 1) : null,
       otherIncomeToRevenuePct: otherIncomeBasis.value ? round(otherIncomeBasis.value * 100, 2) : 0,
       otherIncomeSource: otherIncomeBasis.source,
-      taxRatePct: round(taxRate * 100, 1), taxRateSource: taxBasis.source,
+      taxRatePct: round(taxRate * 100, 1), taxRateSource: taxBasis.value != null ? taxBasis.source : 'statutory rate (no tax history)',
       dilutionPct: round(dilution.rate * 100, 1), dilutionLabel: dilution.label,
       capexToRevenuePct: capexBasis.value != null ? round(capexBasis.value, 1) : null,
       nwcToRevenuePct: nwcBasis.value != null ? round(nwcBasis.value, 1) : null,
@@ -2395,7 +2203,7 @@ export function buildEstimate(ratioResult, opts = {}) {
 
   if (years === 1) {
     waterfall = buildWaterfallForecast(
-      { reportedIncomeHistory: incomeHistory, balanceHistory, basis: normBasis },
+      { reportedIncomeHistory: incomeHistory, balanceHistory, basis: normBasis, currency: opts.currency },
       { guided: opts.guidedWaterfall, incomeHistory: opts.incomeHistory }
     )
     if (waterfall && waterfall.eps > 0) {
@@ -2545,6 +2353,17 @@ export function buildEstimate(ratioResult, opts = {}) {
     multiples = { low: round(c * spread.lo, 1), base: round(c, 1), high: round(c * spread.hi, 1) }
     multipleBasis = 'revision'
     multipleLabel = `your re-rating (${round(c, 1)}×)`
+  } else if (own && own.median > 0 && !own.insufficient) {
+    // The standard: its own trailing P/E band — the last 5 years' mean ± 1 SD
+    // (forwardPeBand, pointInTime.js) — pulled toward peers by the slider.
+    const ownM = { low: own.low, base: own.median, high: own.high }
+    ownMultipleUnblended = ownM
+    multiples = blendWithPeers(ownM, peerWeight) || ownM
+    multipleBasis = 'observed'
+    thinMultiple = !!own.thin
+    const blendNote = peerWeight > 0 && peerBand?.median > 0
+      ? ` — blended ${round(peerWeight * 100, 0)}% toward peer multiples${peerScreeningNote(peerBand)}` : ''
+    multipleLabel = `its ${own.spanYears}-year average trailing P/E ± 1 SD (${own.samples} trading days)` + blendNote
   } else if (fitted && fitted.source === 'fitted') {
     multiples = { low: fitted.low, base: fitted.multiple, high: fitted.high }
     multipleBasis = 'fitted'
@@ -2574,7 +2393,7 @@ export function buildEstimate(ratioResult, opts = {}) {
     thinMultiple = co.confidence === 'weak'
     const blendNote = peerWeight > 0 && peerBand?.median > 0
       ? ` — blended ${round(peerWeight * 100, 0)}% toward peer multiples${peerScreeningNote(peerBand)}` : ''
-    multipleLabel = `comparable-regime forward P/E — ${co.observationsRetained} of ${co.observationsConsidered} years` +
+    multipleLabel = `comparable-regime trailing P/E — ${co.observationsRetained} of ${co.observationsConsidered} years` +
       ` matched this stock's own forecast growth/ROE closely enough to use` +
       (co.confidence === 'weak' ? ' (weak support — few matching years)' : '') + blendNote
     if (fitted?.steps?.length) {
@@ -2608,7 +2427,7 @@ export function buildEstimate(ratioResult, opts = {}) {
     thinMultiple = dd != null ? dd.thin : !!fitted.thin
     const blendNote = peerWeight > 0 && peerBand?.median > 0
       ? ` — blended ${round(peerWeight * 100, 0)}% toward peer multiples${peerScreeningNote(peerBand)}` : ''
-    multipleLabel = `its own median multiple over ${fitted.observations} years` + (
+    multipleLabel = `its own median trailing P/E over ${fitted.observations} years` + (
       ownRangeSource === 'dispersion' ? ' — range from this stock\'s own price dispersion'
       : ' — range is this stock\'s full historical spread (no price dispersion available to narrow it)'
     ) + blendNote

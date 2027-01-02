@@ -203,6 +203,9 @@ export function useEstimate(state, opts = {}) {
   // Lenders are valued on book: the peer-weight slider blends toward the
   // confirmed peers' P/B (buildLenderEstimate).
   const pbPeerBand = screenedPeerBand({ peers, metric: 'pb', targetFin: financialsFromRatioResult(state?.ratioResult), eligibilityMetric: 'pb' })
+  // EV models blend toward the peers' EV multiples, never their P/E.
+  const evEbitdaPeerBand = screenedPeerBand({ peers, metric: 'evEbitda', targetFin: financialsFromRatioResult(state?.ratioResult), eligibilityMetric: 'ev_ebitda' })
+  const evSalesPeerBand = screenedPeerBand({ peers, metric: 'evRevenue', targetFin: financialsFromRatioResult(state?.ratioResult), eligibilityMetric: 'ev_revenue' })
 
   // Every function called below this point — assessFromQuarterly,
   // buildJustifiedEstimate/averagePayoutPct, buildEstimate, forwardPeBand,
@@ -303,7 +306,8 @@ export function useEstimate(state, opts = {}) {
     // something the engine infers. Defaults to 0 (peers have no effect),
     // persisted the same way growthWindowYears/confirmedPeers are.
     peerWeight: state.data?.peerWeight ?? 0,
-    pbPeerBand,
+    pbPeerBand, evEbitdaPeerBand, evSalesPeerBand,
+    currency: state.data?.currency,
   }) : null
 
   // Re-rating check runs against the same band AND THE SAME METRIC the
@@ -324,12 +328,12 @@ export function useEstimate(state, opts = {}) {
   if (rrModel === 'ev-ebitda' || rrModel === 'ev-sales') {
     reratingMetric = rrModel
     const evRaw = evMultipleBand(state?.data?.priceHistory || [], rawIncomeHistory, state?.data?.balanceHistory || [],
-      { metric: rrModel, normBasis: basis, currentYearGrowth: estimate?.growth ?? null })
+      { metric: rrModel, normBasis: basis })
     band = evRaw || null
     if (!band) reratingUnsupportedReason = 'Not enough matched price/financial history to measure an EV band for this company.'
   } else if (rrModel === 'lender') {
     reratingMetric = 'pb'
-    const pbRaw = pbBand(state?.data?.priceHistory || [], state?.data?.balanceHistory || [], rawIncomeHistory, { regime: false, currentYearGrowth: estimate?.growth ?? null })
+    const pbRaw = pbBand(state?.data?.priceHistory || [], state?.data?.balanceHistory || [], rawIncomeHistory, {})
     band = pbRaw || null
   } else {
     const bandRaw = forwardPeBand(state?.data?.priceHistory || [], rawIncomeHistory, { normBasis: basis })
@@ -394,7 +398,7 @@ export function useEstimate(state, opts = {}) {
   // has to be converted into an enterprise value first.
   const reratingNetDebt = (rr?.ev != null && rr?.marketCap != null) ? rr.ev - rr.marketCap : null
 
-  const reratingRaw = reratingUnsupportedReason
+  const rerating = reratingUnsupportedReason
     ? { detected: false, reason: reratingUnsupportedReason }
     : (!overrides.multiple && band)
     ? detectRerating(state?.data?.priceHistory || [], rawIncomeHistory, band,
@@ -413,18 +417,6 @@ export function useEstimate(state, opts = {}) {
           quarterlyHistory: state?.data?.quarterlyHistory || [], shares, netDebt: reratingNetDebt,
           relative, cause, basis, metric: reratingMetric })
     : { detected: false, reason: overrides.multiple ? 'You have already set a multiple' : 'No band yet' }
-
-  // When the App Target already prices on its recent multiples (the market
-  // repriced it), a re-rating to a multiple inside that range adds nothing and
-  // isn't shown — unless something explains it (results, guidance, a news item
-  // or document), which stays visible. Any other is shown with the range the
-  // App Target is using, so adopting it is a choice made knowing that.
-  const inUse = estimate?.regime && estimate?.multiples
-  const proposal = reratingRaw?.proposal?.multiple
-  const rerating = !(reratingRaw?.detected && inUse) ? reratingRaw
-    : (!reratingRaw.cause && proposal >= estimate.multiples.low && proposal <= estimate.multiples.high)
-    ? { detected: false, reason: `Already reflected: the App Target uses ${estimate.multiples.low}–${estimate.multiples.high}× from its last 12 months` }
-    : { ...reratingRaw, inUse: { low: estimate.multiples.low, high: estimate.multiples.high } }
 
   // How the last frozen estimate has fared. 'in-range' / 'above' / 'below',
   // plus whether its horizon has run out.

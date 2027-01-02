@@ -406,6 +406,9 @@ function Holding({ agg, price, analysis, isLive, state, regime, totalValue, tota
       // paint of the live dashboard before ITS peer fetch resolves.
       peerBand: peerInfo?.forEstimate ?? null,
       pbPeerBand: peerInfo?.pbForEstimate ?? null,
+      evEbitdaPeerBand: peerInfo?.evEbitdaForEstimate ?? null,
+      evSalesPeerBand: peerInfo?.evSalesForEstimate ?? null,
+      currency: analysis.data?.currency,
       peerWeight: analysis.data?.peerWeight ?? 0,
     })
     const ga = assessFromQuarterly(isLive ? quarterlyRowsFor(analysis.data, state.quarterlyData) : null, {
@@ -504,9 +507,11 @@ function Holding({ agg, price, analysis, isLive, state, regime, totalValue, tota
       const forEstimate = analysis?.ratioResult
         ? peerBandFrom(confirmedCandidates, financialsFromRatioResult(analysis.ratioResult)) : null
       // Lenders: the confirmed peers' P/B, for the peer-weight slider (same as useEstimate.js).
-      const pbForEstimate = analysis?.ratioResult
-        ? screenedPeerBand({ peers: confirmedCandidates, metric: 'pb', targetFin: financialsFromRatioResult(analysis.ratioResult), eligibilityMetric: 'pb' }) : null
-      setPeerInfo({ peBand, roeBand, ownPe, ownRoe, count: peBand?.count ?? roeBand?.count ?? candidates.length, forEstimate, pbForEstimate })
+      const tf = analysis?.ratioResult ? financialsFromRatioResult(analysis.ratioResult) : null
+      const pbForEstimate = tf ? screenedPeerBand({ peers: confirmedCandidates, metric: 'pb', targetFin: tf, eligibilityMetric: 'pb' }) : null
+      const evEbitdaForEstimate = tf ? screenedPeerBand({ peers: confirmedCandidates, metric: 'evEbitda', targetFin: tf, eligibilityMetric: 'ev_ebitda' }) : null
+      const evSalesForEstimate = tf ? screenedPeerBand({ peers: confirmedCandidates, metric: 'evRevenue', targetFin: tf, eligibilityMetric: 'ev_revenue' }) : null
+      setPeerInfo({ peBand, roeBand, ownPe, ownRoe, count: peBand?.count ?? roeBand?.count ?? candidates.length, forEstimate, pbForEstimate, evEbitdaForEstimate, evSalesForEstimate })
     } catch {
       setPeerInfo({ error: true })
     } finally {

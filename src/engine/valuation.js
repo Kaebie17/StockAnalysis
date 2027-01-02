@@ -12,7 +12,7 @@
  */
 import { getApplicableModels } from './stage.js'
 import { computePeg } from './peg.js'
-import { capmCostOfEquity, DEFAULT_RISK_FREE_BY_MARKET, longTermGrowth } from './requiredReturn.js'
+import { capmCostOfEquity, DEFAULT_RISK_FREE_BY_MARKET, longTermGrowth, TAX_RATE_BY_MARKET } from './requiredReturn.js'
 import { screenedPeerBand } from './peerBands.js'
 import { TIER } from './methodologyTier.js'
 import { activeValue } from './dataQuality.js'
@@ -484,7 +484,6 @@ function detectBookValueDistortion(data, actualPb) {
 // US: 21% flat federal rate (Tax Cuts and Jobs Act, 2017) — state tax varies
 // 0-11% and isn't modelled, a documented simplification rather than a silent
 // one.
-const TAX_RATE_BY_MARKET = { IN: 0.2517, US: 0.21 }
 
 // No output clamp. WACC/Ke is shown exactly as CAPM computes it from real
 // inputs (risk-free, beta, ERP, measured cost of debt) — a clamp here would

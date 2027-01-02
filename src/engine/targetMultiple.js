@@ -19,6 +19,7 @@
  */
 
 import { percentileSpread } from './spread.js'
+import { publishedAt } from './pointInTime.js'
 import { TIER } from './methodologyTier.js'
 import { activeValue } from './dataQuality.js'
 
@@ -154,9 +155,11 @@ export function yearlyObservations({ priceHistory = [], incomeHistory = [], bala
     const denom = basis === 'pb' ? bps : basis === 'ev-ebitda' ? ebitda : basis === 'ev-sales' ? revenue : eps
     if (!(denom > 0) || (isEv && !(shares > 0))) { if (denom != null) excludedLossYears++; continue }
 
-    const start = Date.UTC(y - 1, fyEndMonth, 1)
-    const end = Date.UTC(y, fyEndMonth, 0)
-    const inYear = closes.filter(c => c.t >= start && c.t <= end).map(c => c.close).sort((a, b) => a - b)
+    // Point-in-time (pointInTime.js): the year this figure was the latest
+    // published one — from its results (60 days after year end) to the next's.
+    const start = publishedAt(y, fyEndMonth)
+    const end = publishedAt(y + 1, fyEndMonth)
+    const inYear = closes.filter(c => c.t >= start && c.t < end).map(c => c.close).sort((a, b) => a - b)
     if (inYear.length === 0) { priceGapYears.push(y); continue }
     const medianClose = inYear[Math.floor(inYear.length / 2)]
     // A median is the most sample-efficient statistic there is — real even from

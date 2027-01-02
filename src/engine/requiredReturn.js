@@ -38,6 +38,10 @@ export function longTermGrowth(riskFreeRate, market = 'IN') {
 
 export const marketOf = (currency) => (currency === 'INR' ? 'IN' : 'US')
 
+// Statutory corporate tax (law, not an estimate): India 22% + 10% surcharge +
+// 4% cess under Section 115BAA = 25.17%; US federal 21%.
+export const TAX_RATE_BY_MARKET = { IN: 0.2517, US: 0.21 }
+
 // Blume adjustment (Blume, 1971/1975 — standard CFA-curriculum practice,
 // historically used by Bloomberg and Merrill Lynch): a raw regression beta
 // empirically mean-reverts toward 1 over time as a business matures and

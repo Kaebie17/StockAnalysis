@@ -166,6 +166,7 @@ export function rebuildSnapshot(analysis, asOfMs, regimeOn = null) {
 
   const est = buildEstimate(ratioThen, {
     sectorType: analysis.sectorType,
+    currency: analysis.data?.currency,
     priceHistory:   priceHistoryAsOf(priceHistory, asOfMs),
     incomeHistory:  incAsOf.length ? incAsOf : incomeHistory,
     balanceHistory: analysis.data?.balanceHistory || [],

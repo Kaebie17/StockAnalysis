@@ -102,22 +102,26 @@ export function detectRerating(priceHistory = [], incomeHistory = [], band = nul
   // the gap between trailing and forward is roughly the growth rate — so a
   // growing company would read as permanently "re-rated upward" and the
   // detector would fire on arithmetic rather than on anything the market did.
+  // Bands are point-in-time trailing (pointInTime.js): today's multiple is
+  // then today's price over the latest PUBLISHED figure — no run-rate, no
+  // growth step, the same basis as every day in the band.
+  const trailingBand = band.basis === 'trailing'
   let trailingValue = currentEps
   let trailingValueSource = currentEps != null ? 'current' : 'latest annual'
   if (metric === 'pe') {
     trailingValue = currentEps ?? latestEps(incomeHistory, basis)
-    if (shares > 0) {
+    if (shares > 0 && !trailingBand) {
       const extrap = extrapolatedCurrentYearMetric({ quarterlyHistory, basis, metric: 'netProfit' })
       if (extrap) { trailingValue = extrap.value / shares; trailingValueSource = extrap.source }
     }
-  } else if (isEv) {
+  } else if (isEv && !trailingBand) {
     const qMetric = metric === 'ev-sales' ? 'revenue' : 'ebitda'
     const extrap = extrapolatedCurrentYearMetric({ quarterlyHistory, basis, metric: qMetric })
     if (extrap) { trailingValue = extrap.value; trailingValueSource = extrap.source }
   }
   if (!(trailingValue > 0)) return { detected: false, reason: `No ${fundamentalName} to measure the current multiple` }
   if (isEv && !(shares > 0)) return { detected: false, reason: 'No share count to convert price into enterprise value' }
-  const g = opts.growth
+  const g = trailingBand ? 0 : opts.growth
   if (g == null || !isFinite(g)) {
     // Without a growth rate the two aren't comparable at all; saying so beats
     // reporting a re-rating that is really just the growth gap.
